@@ -14,7 +14,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "qemu-sandbox"))
 from linux_mvp import (
     FAULT, FAULT_LABELS, GRUB_CONFIG, GRUB_LINUX_ENTRY, GRUB_MISSING_KERNEL,
-    MOUNT_POINT, READY, guestfish,
+    LINUX_COMMAND, MISSING_ROOT, MOUNT_POINT, READY, configured_roots, guestfish, replace_root,
 )
 
 
@@ -76,6 +76,12 @@ def prepare(seed, output, case):
                 "set timeout_style=menu\n"
                 "set timeout=1\n"
             )
+        if case == "initramfs":
+            roots = configured_roots(grub_config)
+            if len(roots) != 1 or MISSING_ROOT in roots:
+                raise ValueError("Expected one valid root PARTUUID in the Debian seed image")
+            grub_config = replace_root(grub_config, roots.pop(), MISSING_ROOT)
+            grub_config = LINUX_COMMAND.sub(lambda command: command[0] + " rootdelay=5", grub_config)
         grub.write_text(grub_config)
         unit.write_text(
             "[Unit]\n"

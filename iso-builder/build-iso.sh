@@ -32,6 +32,7 @@ docker run --rm --privileged "$@" \
         find config -name .gitkeep -type f -delete
         find config -mindepth 1 -depth -type d -empty -delete
         install -D -m 755 /src/qemu-sandbox/linux_mvp.py config/includes.chroot/usr/local/bin/aipe-linux-mvp
+        install -D -m 644 /src/agent-core/aipe_agent.py config/includes.chroot/usr/local/lib/aipe/aipe_agent.py
         ln -s aipe-linux-mvp config/includes.chroot/usr/local/bin/aipe-fstab-mvp
         install -D -m 755 /src/iso-builder/run-fixture-demo.sh config/includes.chroot/usr/local/lib/aipe/run-fixture-demo
         mkdir -p config/includes.chroot/etc/systemd/system/multi-user.target.wants
@@ -47,8 +48,10 @@ docker run --rm --privileged "$@" \
             install -D -m 644 "$gnome/monitors.xml" "$root/etc/xdg/monitors.xml"
             install -D -m 644 "$gnome/20-aipe-gnome.conf" "$root/etc/live/config.conf.d/20-aipe-gnome.conf"
             install -D -m 644 "$gnome/aipe-fixtures.service" "$root/etc/systemd/system/aipe-fixtures.service"
+            install -D -m 644 "$gnome/aipe-inference.service" "$root/etc/systemd/system/aipe-inference.service"
             mkdir -p "$root/etc/systemd/system/graphical.target.wants"
             ln -s ../aipe-fixtures.service "$root/etc/systemd/system/graphical.target.wants/"
+            ln -s ../aipe-inference.service "$root/etc/systemd/system/graphical.target.wants/"
             if [ -d /desktop-profile ]; then
                 cp -a /desktop-profile/. "$root/"
             fi

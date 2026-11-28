@@ -23,9 +23,12 @@ GRUB_LINUX_ENTRY = re.compile(
     r"^([ \t]*linux(?:efi)?[ \t]+)(/boot/[^ \t\r\n]+)(?=[ \t])", re.MULTILINE,
 )
 GRUB_INITRD_ENTRY = re.compile(r"^[ \t]*initrd(?:efi)?[ \t]+/boot/(initrd\.img-\S+)", re.MULTILINE)
+LINUX_COMMAND = re.compile(r"^[ \t]*linux(?:efi)?[ \t]+/boot/[^\r\n]+", re.MULTILINE)
+ROOT_PARTUUID = re.compile(r"(?<!\S)root=PARTUUID=([0-9a-fA-F-]{36})(?=\s|$)")
+MISSING_ROOT = "3e3e7e23-8cc9-4cba-842c-535c467cea98"
 READY = "AIPE_FIXTURE_LOCAL_FS_OK"
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-FAULT_LABELS = {"fstab": "emergency.target", "grub": "GRUB missing kernel"}
+FAULT_LABELS = {"fstab": "emergency.target", "grub": "GRUB missing kernel", "initramfs": "initramfs missing root"}
 
 
 def guestfish(image, *commands, writable=False, timeout=120, capture_output=False):
@@ -125,6 +128,74 @@ def repair_grub(overlay, output):
     apply_repair(overlay, output, GRUB_CONFIG, original, repaired)
 
 
+def configured_roots(config):
+    return {
+        partuuid.lower()
+        for command in LINUX_COMMAND.findall(config)
+        for partuuid in ROOT_PARTUUID.findall(command)
+    }
+
+
+def replace_root(config, previous, target):
+    def update(command):
+        return ROOT_PARTUUID.sub(
+            lambda root: f"root=PARTUUID={target}" if root[1].lower() == previous else root[0],
+            command[0],
+        )
+
+    amended = LINUX_COMMAND.sub(update, config)
+    if amended == config:
+        raise ValueError("The expected root=PARTUUID argument was not found in the GRUB linux entries")
+    return amended
+
+
+def inspect_initramfs(base, output, evidence):
+    config = output / "grub.cfg.before"
+    fstab = output / "fstab.root-source"
+    partuuid, filesystem = guestfish(
+        base, "part-get-gpt-guid", "/dev/sda", "1", ":", "vfs-type", "/dev/sda1", ":",
+        "download", GRUB_CONFIG, str(config), ":", "download", "/etc/fstab", str(fstab),
+        capture_output=True,
+    ).stdout.strip().splitlines()
+    partuuid = partuuid.lower()
+    roots = [
+        fields[0] for line in fstab.read_text().splitlines()
+        if (fields := line.split()) and not line.lstrip().startswith("#")
+        and len(fields) >= 2 and fields[1] == "/"
+    ]
+    if (
+        filesystem != "ext4" or roots != [f"PARTUUID={partuuid}"] or partuuid == MISSING_ROOT
+        or configured_roots(config.read_text()) != {MISSING_ROOT}
+        or not evidence or MISSING_ROOT not in evidence
+    ):
+        raise ValueError("Boot evidence, GRUB root argument, and the inspected root partition do not match the fixture")
+    return {
+        "initramfs_alert": evidence,
+        "configured_root_partuuid": MISSING_ROOT,
+        "root_partition": {"device": "/dev/sda1", "partuuid": partuuid, "filesystem": filesystem},
+        "fstab_root": roots[0],
+    }
+
+
+def repair_initramfs(base, overlay, output, evidence, agent):
+    def inspect():
+        return inspect_initramfs(base, output, evidence)
+
+    def repair(report, target):
+        if target != report["root_partition"]["partuuid"]:
+            raise ValueError("The requested PARTUUID does not match the inspected root partition")
+        original = (output / "grub.cfg.before").read_text()
+        amended = replace_root(original, MISSING_ROOT, target)
+        apply_repair(overlay, output, GRUB_CONFIG, original, amended)
+        return {"scope": "disposable qcow2 overlay", "root_partuuid": target, "diff": "grub.cfg.diff"}
+
+    if agent:
+        agent(inspect, repair, evidence, output / "agent.jsonl")
+    else:
+        report = inspect()
+        repair(report, report["root_partition"]["partuuid"])
+
+
 def fstab_failure(contents):
     if "Reached target emergency.target" not in contents or MISSING_UUID not in contents:
         return None
@@ -141,6 +212,17 @@ def grub_failure(contents):
     return next(
         (line.strip() for line in contents.splitlines()
          if "error:" in line and GRUB_MISSING_KERNEL in line and "not found" in line),
+        None,
+    )
+
+
+def initramfs_failure(contents):
+    if "Linux version " not in contents:
+        return None
+    return next(
+        (line.strip() for line in contents.splitlines()
+         if f"ALERT!  PARTUUID={MISSING_ROOT} does not exist" in line
+         or f"ALERT! PARTUUID={MISSING_ROOT} does not exist" in line),
         None,
     )
 
@@ -174,7 +256,7 @@ def wait_for_boot(overlay, log, firmware, accelerators, fault_evidence, expect_f
                     raise RuntimeError(f"Guest reached the wrong boot target, see {log}")
                 if expect_fault and evidence:
                     print(evidence, flush=True)
-                    return
+                    return evidence
                 if not expect_fault and ready:
                     return
                 if machine.poll() is not None:
@@ -190,22 +272,28 @@ def wait_for_boot(overlay, log, firmware, accelerators, fault_evidence, expect_f
                     machine.kill()
 
 
-def run_demo(base, output, accel, timeout, case="fstab"):
+def run_demo(base, output, accel, timeout, case="fstab", agent=None):
     validate_base(base)
     firmware = ovmf_firmware()
     output.mkdir()
     original_hash = checksum(base)
     accelerators = ["-accel", "kvm", "-accel", "tcg"] if accel == "auto" else ["-accel", accel]
-    repair, fault_evidence = (repair_grub, grub_failure) if case == "grub" else (repair_fstab, fstab_failure)
+    fault_evidence = {"fstab": fstab_failure, "grub": grub_failure, "initramfs": initramfs_failure}[case]
+    reproduced = None
     try:
         for name, expect_fault in (("broken", True), ("repaired", False), ("fresh", True)):
             overlay = output / f"{name}.qcow2"
             log = output / f"{name}.log"
             create_overlay(base, overlay)
             if not expect_fault:
-                repair(overlay, output)
+                if case == "initramfs":
+                    repair_initramfs(base, overlay, output, reproduced, agent)
+                else:
+                    {"fstab": repair_fstab, "grub": repair_grub}[case](overlay, output)
             print(f"Booting {name} fixture", flush=True)
-            wait_for_boot(overlay, log, firmware, accelerators, fault_evidence, expect_fault, timeout)
+            observed = wait_for_boot(overlay, log, firmware, accelerators, fault_evidence, expect_fault, timeout)
+            if name == "broken":
+                reproduced = observed
             target = FAULT_LABELS[case] if expect_fault else "multi-user.target"
             print(f"{name}: {target} verified", flush=True)
     finally:
@@ -214,6 +302,8 @@ def run_demo(base, output, accel, timeout, case="fstab"):
         if final_hash != original_hash:
             raise RuntimeError("The fixture base image changed")
     print(f"Base SHA-256 unchanged: {final_hash}", flush=True)
+    if agent:
+        print("AIPE_AGENT_BOOT_VERIFIED", flush=True)
     print(f"AIPE_{case.upper()}_MVP_PASS", flush=True)
 
 
@@ -222,11 +312,22 @@ def main():
     parser.add_argument("base", type=Path, help="Debian 13 fixture made by prepare-linux-fixture.py")
     parser.add_argument("output", type=Path, help="A new directory for disposable overlays and logs")
     parser.add_argument("--case", choices=FAULT_LABELS, default="fstab")
+    parser.add_argument("--agent", action="store_true", help="Use the model tool loop for the initramfs case")
     parser.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
     parser.add_argument("--timeout", type=int, default=120, help="Seconds allowed per boot")
     args = parser.parse_args()
+    if args.agent and args.case != "initramfs":
+        parser.error("--agent currently supports --case initramfs")
     try:
-        run_demo(args.base.resolve(strict=True), args.output.resolve(), args.accel, args.timeout, args.case)
+        agent = None
+        if args.agent:
+            agent_path = Path(__file__).resolve().parents[1] / "agent-core"
+            if not agent_path.is_dir():
+                agent_path = Path("/usr/local/lib/aipe")
+            sys.path.insert(0, str(agent_path))
+            from aipe_agent import run_agent
+            agent = run_agent
+        run_demo(args.base.resolve(strict=True), args.output.resolve(), args.accel, args.timeout, args.case, agent)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"AIPE_{args.case.upper()}_MVP_FAIL: {error}", file=sys.stderr)
         return 1

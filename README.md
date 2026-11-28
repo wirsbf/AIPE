@@ -32,6 +32,17 @@ AIPE 计划以 Debian Live 为底座，为 Linux 和 Windows 提供离线诊断�
 
 端到端通过时，串口日志包含 `AIPE_GRUB_MVP_PASS` 和 `AIPE_LIVE_DEMO_PASS`。重复验证时可复用测试镜像，并为串口日志指定新文件名。开发时可在宿主机运行 `./qemu-sandbox/linux_mvp.py --case grub build/grub-fixture.qcow2 build/grub-direct`，保留每次启动的日志、`grub.cfg.diff` 和 `base.sha256`。
 
+### initramfs 找不到根分区
+
+这份 Debian 13 UEFI 测试镜像在 GRUB 的内核参数里引用一个不存在的 `root=PARTUUID`。Linux 内核能加载，随后 initramfs 因找不到根分区进入救援 shell。试修以 GPT 的分区标识和 `fstab` 的根挂载记录为证据，仅在增量盘中替换错误的内核参数。
+
+```sh
+./test-fixtures/prepare-linux-fixture.py --case initramfs build/initramfs-fixture.qcow2
+./qemu-sandbox/linux_mvp.py --case initramfs build/initramfs-fixture.qcow2 build/initramfs-direct
+```
+
+用例独立验证首次启动的 initramfs 报错、修复后启动到 `multi-user.target`、换回新增量盘后再次出现报错，以及基础镜像的前后 SHA-256。上面的命令使用确定性试修。
+
 ## GNOME 工作台预览
 
 GNOME Live 版登录后打开 AIPE 工作台。选择 GRUB 或 `fstab` 后，点击“运行沙盒验证”可查看故障复现、试修、二次启动、基础镜像校验以及配置差异。预览器通过只读共享提供两份测试镜像。直接启动 ISO 时，也可以在工作台里选择已生成的 `qcow2` 测试镜像。
@@ -46,7 +57,22 @@ AIPE_DESKTOP=gnome AIPE_GNOME_PROFILE=build/gnome-profile \
     build/grub-fixture.qcow2 build/fstab-fixture.qcow2 build/gnome-preview
 ```
 
-QEMU 预览使用 1920×1080，启动时分配 6 GiB 内存。镜像构建需要与命令行版相同的 Docker 工具链。工作台的每次运行会将结果保存在 Live 会话的 `~/.local/state/aipe/`，可通过“打开结果目录”查看。
+### 运行 initramfs Agent
+
+选择“initramfs 找不到根分区”后，工作台会调用实际模型。当前用例提供两个受控工具。模型先调用 `inspect_root_partition` 获取真实 GPT PARTUUID，再调用 `repair_root_in_overlay` 提交目标 PARTUUID 和理由。执行器核对工具读取的标识，并把修改限制在本轮 QEMU 增量盘内。工具调用及结果记录在“Agent 记录”和结果目录的 `agent.jsonl`，QEMU 启动验收单独记录为 `AIPE_AGENT_BOOT_VERIFIED`。
+
+```sh
+./test-fixtures/prepare-agent-model.py build/agent-model
+./test-fixtures/launch-workbench.py --initramfs build/initramfs-fixture.qcow2 \
+    --model-dir build/agent-model build/gnome-live/aipe-live-amd64.iso \
+    build/grub-fixture.qcow2 build/fstab-fixture.qcow2 build/gnome-agent-preview
+```
+
+准备脚本校验固定版本的 llama.cpp CPU 运行时和 Qwen3 1.7B Q4_K_M 的 SHA-256。运行时与模型通过只读共享传入虚拟机，模型服务只监听 Live 系统内的 `127.0.0.1:8091`。选择该用例要求模型返回有效工具调用。
+
+命令行可在 `linux_mvp.py` 上使用 `--case initramfs --agent` 运行相同流程。调用前需启动支持工具调用的 OpenAI 兼容模型服务。默认地址为 `http://127.0.0.1:8091/v1`，模型名为 `aipe-qwen3`，可通过 `AIPE_AGENT_BASE_URL`、`AIPE_AGENT_MODEL` 和 `AIPE_AGENT_API_KEY` 配置。
+
+QEMU 预览使用 1920×1080。普通预览分配 6 GiB 内存，加载本地模型时分配 8 GiB。镜像构建需要与命令行版相同的 Docker 工具链。工作台的每次运行会将结果保存在 Live 会话的 `~/.local/state/aipe/`，可通过“打开结果目录”查看。
 
 ## 设计文档
 

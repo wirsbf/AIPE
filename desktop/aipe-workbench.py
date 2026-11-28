@@ -20,6 +20,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 CASES = (
     ("grub", "GRUB 内核路径错误", "GRUB 找不到内核文件，Linux 无法启动。", "grub.cfg.diff"),
     ("fstab", "fstab 必需挂载缺失", "必需挂载失败，Linux 进入紧急模式。", "fstab.diff"),
+    ("initramfs", "initramfs 找不到根分区", "Agent 检查 GPT 根分区，再验证增量盘能否启动。", "grub.cfg.diff"),
 )
 STAGES = ("复现故障", "应用试修", "二次启动", "复核基础镜像")
 CSS = b"""
@@ -124,8 +125,10 @@ class Workbench(Adw.ApplicationWindow):
         output_header.append(self.status)
         logs, self.log_view = text_panel("")
         diff, self.diff_view = text_panel("完成试修后在这里查看配置差异。")
+        audit, self.audit_view = text_panel("运行此用例后查看模型工具调用和工具结果。")
         self.stack.add_titled(logs, "log", "运行记录")
         self.stack.add_titled(diff, "diff", "修复差异")
+        self.audit_page = self.stack.add_titled(audit, "agent", "Agent 记录")
         page.append(self.stack)
         self.connect("close-request", lambda _window: self.running)
         self.update_case()
@@ -144,6 +147,7 @@ class Workbench(Adw.ApplicationWindow):
             f"测试镜像 · {source.name}" if source.is_file() else "请选择该用例对应的 qcow2 测试镜像。"
         )
         self.start.set_sensitive(source.is_file() and not self.running)
+        self.audit_page.set_visible(case == "initramfs")
 
     def choose_image(self, _button):
         case = self.selected_case()[0]
@@ -180,6 +184,7 @@ class Workbench(Adw.ApplicationWindow):
         self.stack.set_visible_child_name("log")
         self.log_view.get_buffer().set_text("")
         self.diff_view.get_buffer().set_text("正在等待试修差异。")
+        self.audit_view.get_buffer().set_text("正在等待 Agent 调用记录。")
         for stage in self.stages:
             stage.set_label("待运行")
         threading.Thread(target=self.run_case, args=(case, source, diff_name), daemon=True).start()
@@ -188,6 +193,7 @@ class Workbench(Adw.ApplicationWindow):
         result = None
         passed = False
         changes = ""
+        audit = ""
         try:
             state = Path(os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local/state")) / "aipe"
             state.mkdir(parents=True, exist_ok=True)
@@ -199,23 +205,29 @@ class Workbench(Adw.ApplicationWindow):
             engine = [installed] if installed else [
                 sys.executable, str(Path(__file__).resolve().parents[1] / "qemu-sandbox/linux_mvp.py"),
             ]
-            command = [*engine, "--case", case, str(image), str(result / "run")]
+            agent = ["--agent"] if case == "initramfs" else []
+            command = [*engine, "--case", case, *agent, str(image), str(result / "run")]
             with (result / "workbench.log").open("w") as log, subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace",
             ) as worker:
                 seen_pass = False
+                seen_agent = False
                 for line in worker.stdout:
                     log.write(line)
                     seen_pass |= line.strip() == f"AIPE_{case.upper()}_MVP_PASS"
+                    seen_agent |= line.strip() == "AIPE_AGENT_BOOT_VERIFIED"
                     GLib.idle_add(self.append_output, line)
-                passed = worker.wait() == 0 and seen_pass
+                passed = worker.wait() == 0 and seen_pass and (not agent or seen_agent)
             diff = result / "run" / diff_name
             if diff.is_file():
                 changes = diff.read_text(errors="replace")
+            trace = result / "run/agent.jsonl"
+            if trace.is_file():
+                audit = trace.read_text(errors="replace")
         except OSError as error:
             GLib.idle_add(self.append_output, f"{error}\n")
-        GLib.idle_add(self.finish_run, result, passed, changes)
+        GLib.idle_add(self.finish_run, result, passed, changes, audit)
 
     def append_output(self, line):
         buffer = self.log_view.get_buffer()
@@ -228,6 +240,8 @@ class Workbench(Adw.ApplicationWindow):
             self.stages[0].set_label("已复现")
             self.stages[1].set_label("运行中")
             self.status.set_label("正在应用试修")
+        elif line.startswith("[Agent] Requesting"):
+            self.status.set_label("Agent 诊断中")
         elif line.startswith("Booting repaired"):
             self.stages[1].set_label("已应用")
             self.stages[2].set_label("运行中")
@@ -240,7 +254,7 @@ class Workbench(Adw.ApplicationWindow):
             self.stages[3].set_label("哈希一致")
         return GLib.SOURCE_REMOVE
 
-    def finish_run(self, result, passed, changes):
+    def finish_run(self, result, passed, changes, audit):
         self.running = False
         self.result = result
         self.cases.set_sensitive(True)
@@ -255,6 +269,7 @@ class Workbench(Adw.ApplicationWindow):
                 if stage.get_label() == "运行中":
                     stage.set_label("失败")
         self.diff_view.get_buffer().set_text(changes or "本次运行没有生成配置差异。")
+        self.audit_view.get_buffer().set_text(audit or "本次运行没有记录模型工具调用。")
         return GLib.SOURCE_REMOVE
 
     def open_results(self, _button):

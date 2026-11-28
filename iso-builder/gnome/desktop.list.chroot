@@ -11,6 +11,7 @@ gnome-settings-daemon
 gnome-shell
 gnome-shell-extension-user-theme
 libgl1-mesa-dri
+libgomp1
 nautilus
 python3-gi
 user-setup
