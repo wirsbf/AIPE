@@ -1,0 +1,56 @@
+# Debian live-build
+/iso-builder/.build/
+/iso-builder/cache/
+/iso-builder/chroot/
+/iso-builder/binary/
+/iso-builder/source/
+/iso-builder/.stage/
+/iso-builder/.lock
+/iso-builder/live-image-*
+
+# Local builds, images and model weights
+build/
+dist/
+*.iso
+*.img
+*.raw
+*.qcow
+*.qcow2
+*.vhd
+*.vhdx
+*.vmdk
+*.squashfs
+*.gguf
+persistence.dat
+
+# Local data and credentials
+logs/
+backups/
+*.log
+*.sock
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Python and web development
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+node_modules/
+.vite/
+coverage/
+
+# Editor and OS metadata
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
