@@ -2,7 +2,7 @@
 
 以下命令从仓库根目录运行。需要 README 中列出的 Docker、Python、QEMU、KVM 和 OVMF 工具。测试产物放在 `build/` 下。
 
-## 自动诊断、增量盘试修和二次启动
+## 验证开发用沙盒执行器
 
 首次运行时生成三个 Debian 13 UEFI 单盘用例。已有用例可从下一组命令开始。
 
@@ -14,17 +14,17 @@ done
 ```
 
 ```sh
-./qemu-sandbox/linux_mvp.py --case auto --inspect-only \
+./qemu-sandbox/linux_mvp.py --collect-evidence \
     build/grub-fixture.qcow2 build/grub-inspection
-./qemu-sandbox/linux_mvp.py --case auto --strategy mount-nofail \
+./qemu-sandbox/linux_mvp.py --case fstab --strategy mount-nofail \
     build/fstab-fixture.qcow2 build/fstab-automatic
-./qemu-sandbox/linux_mvp.py --case auto --strategy regenerate-grub \
+./qemu-sandbox/linux_mvp.py --case grub --strategy regenerate-grub \
     build/grub-fixture.qcow2 build/grub-automatic
-./qemu-sandbox/linux_mvp.py --case auto --strategy rebuild-initramfs \
+./qemu-sandbox/linux_mvp.py --case initramfs --strategy rebuild-initramfs \
     build/initramfs-fixture.qcow2 build/initramfs-automatic
 ```
 
-只读检查应生成 `inspection.json` 并输出 `AIPE_INSPECTION_PASS`。每次试修应输出 `AIPE_AUTO_MVP_PASS`，修复后的串口日志应到达 `multi-user.target`，全新增量盘应重新出现原故障。查看 `base.sha256` 确认基础镜像前后哈希一致。重复运行时为结果另选目录。
+取证应生成 `evidence.json` 并输出 `AIPE_EVIDENCE_COLLECTED`。显式选择动作的三次开发试修应分别输出 `AIPE_FSTAB_MVP_PASS`、`AIPE_GRUB_MVP_PASS`、`AIPE_INITRAMFS_MVP_PASS`。修复后的串口日志应到达 `multi-user.target`，全新增量盘应重新出现原故障。查看 `base.sha256` 确认基础镜像前后哈希一致。重复运行时为结果另选目录。
 
 ## Live 桌面、中文输入和维修模式
 
@@ -35,11 +35,13 @@ AIPE_DESKTOP=gnome ./iso-builder/build-iso.sh build/gnome-live
     build/grub-fixture.qcow2 build/fstab-fixture.qcow2 build/gnome-usb-preview
 ```
 
-QEMU 启动的是只读虚拟 U 盘，桌面分辨率为 1920×1080。检查 GNOME 为简体中文，背景是仓库随附的 AIPE 深色 SSD 壁纸，工作台使用圆角 SSD 图标，底部 Dock 固定了磁盘和 DeepSeek Harness。要复现本机图标和 Dock 外观，在构建前运行 `./iso-builder/export-gnome-profile.py build/gnome-profile`，并将 `AIPE_GNOME_PROFILE=build/gnome-profile` 加到构建命令前。
+QEMU 启动的是只读虚拟 U 盘，桌面分辨率为 1920×1080。检查 GNOME 为简体中文，背景是仓库随附的 AIPE 深色 SSD 壁纸，系统自动打开官方 DeepSeek Harness，底部 Dock 固定了 Harness 和磁盘。要复现本机图标和 Dock 外观，在构建前运行 `./iso-builder/export-gnome-profile.py build/gnome-profile`，并将 `AIPE_GNOME_PROFILE=build/gnome-profile` 加到构建命令前。
 
 桌面默认启用 Rime 的「明月拼音·简化字」，初始为英文状态。在 GNOME 文件管理器的搜索框或 Chromium 的输入框轻按一次 `Shift`，输入 `nihao` 后确认候选词横排，再按空格提交「你好」。再轻按一次 `Shift` 并输入 `aipe`，确认直接输入英文。左右 `Shift` 均可切换。
 
-工作台选择「自动诊断与试修」和「内置规则（离线）」，从 `/run/aipe-fixtures/` 选择任意一个 QCOW2 镜像并启动，核对界面的四个验收阶段。也可以点 Dock 里的 DeepSeek Harness，确认界面为简体中文且新会话默认「维修模式」。登录或配置 API Key 后，可要求 Harness 先诊断共享的 `grub` 测试镜像，再选用 `regenerate-grub` 试修并核对结果目录里的日志。
+在 Harness 登录或配置 DeepSeek API Key 后，选择「维修模式」，例如发送「检查 `/run/aipe-fixtures/grub-fixture.qcow2` 的启动失败。请根据证据判断原因，并在 QEMU 增量盘试修和验证」。也可填写其他独立 Debian QCOW2 的绝对路径。
+
+在工具调用里检查 `inspect_linux_boot_failure` 返回原始证据与取证编号。`verify_linux_boot_repair` 的入参应包含同一编号、Harness 选定的动作和目标。核对结果目录中的 `harness.log`、配置差异以及 `base.sha256`。对 `fstab` 和 `initramfs` 可用相同流程，提供各自的样本路径。
 
 ## NTFS 只读验收
 

@@ -33,17 +33,11 @@ docker run --rm --privileged "$@" \
         find config -name .gitkeep -type f -delete
         find config -mindepth 1 -depth -type d -empty -delete
         install -D -m 755 /src/qemu-sandbox/linux_mvp.py config/includes.chroot/usr/local/bin/aipe-linux-mvp
-        install -D -m 644 /src/agent-core/aipe_agent.py config/includes.chroot/usr/local/lib/aipe/aipe_agent.py
-        ln -s aipe-linux-mvp config/includes.chroot/usr/local/bin/aipe-fstab-mvp
-        install -D -m 755 /src/iso-builder/run-fixture-demo.sh config/includes.chroot/usr/local/lib/aipe/run-fixture-demo
-        mkdir -p config/includes.chroot/etc/systemd/system/multi-user.target.wants
-        ln -s ../aipe-fixture-demo.service config/includes.chroot/etc/systemd/system/multi-user.target.wants/
         if [ "$AIPE_DESKTOP" = gnome ]; then
             gnome=/src/iso-builder/gnome
             root=config/includes.chroot
             cp "$gnome/desktop.list.chroot" config/package-lists/
             install -D -m 755 "$gnome/0300-desktop-settings.hook.chroot" config/hooks/live/0300-desktop-settings.hook.chroot
-            install -D -m 755 /src/desktop/aipe-workbench.py "$root/usr/local/bin/aipe-workbench"
             mkdir -p "$root/opt/aipe"
             cp -a /opt/aipe/deepseek-harness "$root/opt/aipe/"
             harness=/src/iso-builder/deepseek-harness
@@ -53,9 +47,6 @@ docker run --rm --privileged "$@" \
             cp -a "$harness/repair-tool" "$root/opt/aipe/deepseek-harness/node_modules/@aipe/dsh-repair-tool"
             install -D -m 755 "$gnome/dsh" "$root/usr/local/bin/dsh"
             install -D -m 644 "$gnome/deepseek-harness.desktop" "$root/usr/share/applications/deepseek-harness.desktop"
-            install -D -m 644 "$gnome/aipe-workbench.desktop" "$root/usr/share/applications/io.github.wirsbf.AIPE.desktop"
-            install -D -m 644 "$gnome/aipe-workbench.desktop" "$root/etc/xdg/autostart/io.github.wirsbf.AIPE.desktop"
-            install -D -m 644 "$gnome/aipe-workbench.svg" "$root/usr/share/icons/hicolor/scalable/apps/aipe-workbench.svg"
             install -D -m 644 "$gnome/monitors.xml" "$root/etc/xdg/monitors.xml"
             install -D -m 644 "$gnome/20-aipe-gnome.conf" "$root/etc/live/config.conf.d/20-aipe-gnome.conf"
             install -D -m 644 "$gnome/99-aipe-readonly.rules" "$root/etc/udev/rules.d/99-aipe-readonly.rules"
@@ -70,10 +61,8 @@ docker run --rm --privileged "$@" \
             install -D -m 644 "$gnome/30-aipe-wallpaper" "$root/etc/dconf/db/local.d/30-aipe-wallpaper"
             install -D -m 644 "$gnome/aipe-wallpaper.png" "$root/usr/share/backgrounds/aipe/aipe-wallpaper.png"
             install -D -m 644 "$gnome/aipe-fixtures.service" "$root/etc/systemd/system/aipe-fixtures.service"
-            install -D -m 644 "$gnome/aipe-inference.service" "$root/etc/systemd/system/aipe-inference.service"
             mkdir -p "$root/etc/systemd/system/graphical.target.wants"
             ln -s ../aipe-fixtures.service "$root/etc/systemd/system/graphical.target.wants/"
-            ln -s ../aipe-inference.service "$root/etc/systemd/system/graphical.target.wants/"
             if [ -d /desktop-profile ]; then
                 cp -a /desktop-profile/. "$root/"
                 if [ -f "$root/usr/share/icons/AIPE-Live/index.theme" ]; then
@@ -83,6 +72,8 @@ docker run --rm --privileged "$@" \
                         "$root/usr/share/applications/deepseek-harness.desktop"
                 fi
             fi
+            install -D -m 644 "$root/usr/share/applications/deepseek-harness.desktop" \
+                "$root/etc/xdg/autostart/deepseek-harness.desktop"
             if [ ! -f "$root/etc/dconf/profile/user" ]; then
                 mkdir -p "$root/etc/dconf/profile"
                 printf "%s\n" user-db:user system-db:local > "$root/etc/dconf/profile/user"
@@ -93,6 +84,9 @@ docker run --rm --privileged "$@" \
             lb config --archive-areas "main non-free-firmware" \
                 --chroot-squashfs-compression-type zstd --chroot-squashfs-compression-level 7
         else
+            install -D -m 755 /src/iso-builder/run-fixture-demo.sh config/includes.chroot/usr/local/lib/aipe/run-fixture-demo
+            mkdir -p config/includes.chroot/etc/systemd/system/multi-user.target.wants
+            ln -s ../aipe-fixture-demo.service config/includes.chroot/etc/systemd/system/multi-user.target.wants/
             lb config
         fi
         lb build

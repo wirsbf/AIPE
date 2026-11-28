@@ -1,5 +1,5 @@
 [Unit]
-Description=AIPE read-only workbench fixtures
+Description=AIPE read-only QEMU fixtures for DeepSeek Harness
 After=local-fs.target
 Before=display-manager.service
 

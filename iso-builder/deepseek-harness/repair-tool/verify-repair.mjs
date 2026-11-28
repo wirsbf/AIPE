@@ -1,80 +1,109 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 export const inject = ['tools']
 
 const run = promisify(execFile)
-const images = ['fstab', 'grub', 'initramfs']
-const strategies = ['mount-nofail', 'disable-mount', 'restore-kernel-path', 'regenerate-grub',
-  'restore-root-partuuid', 'rebuild-initramfs']
+const fixtures = new Set(['fstab', 'grub', 'initramfs'])
+const cases = new Map([
+  ['mount-nofail', 'fstab'], ['disable-mount', 'fstab'],
+  ['restore-kernel-path', 'grub'], ['regenerate-grub', 'grub'],
+  ['restore-root-partuuid', 'initramfs'], ['rebuild-initramfs', 'initramfs'],
+])
+const root = join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'aipe')
 
-function repairTool(inspect) {
-  return defineTool({
-    name: inspect ? 'inspect_linux_boot_failure' : 'verify_linux_boot_repair',
-    description: inspect
-      ? '启动一份 QEMU 测试镜像，自动识别故障，并从只读证据返回可用修复方案。'
-      : '自动识别 Linux 启动故障，在独立 QEMU 增量盘应用试修，并验证二次启动和基础镜像哈希。',
-    parameters: {
-      image: {
-        type: 'string', required: true, enum: images,
-        description: '已在 QEMU 共享的测试镜像名。故障类型由工具识别。',
-      },
-      ...(inspect ? {} : { strategy: {
-        type: 'string', enum: strategies,
-        description: '从诊断结果提供的方案中选择。省略时使用推荐方案。',
-      } }),
-    },
-    output: {
-      schema: {
-        type: 'object', additionalProperties: false,
-        properties: {
-          passed: { type: 'boolean', required: true },
-          resultDirectory: { type: 'string', required: true },
-          summary: { type: 'string', required: true },
-        },
-      },
-      render: (_args, result) => [{
-        type: 'text',
-        text: `${result.passed ? '验证通过' : '验证失败'}\n结果目录 ${result.resultDirectory}\n${result.summary}`,
-      }],
-    },
-    async execute({ image, strategy }, { signal }) {
-      const base = `/run/aipe-fixtures/${image}-fixture.qcow2`
-      const fixture = await lstat(base).catch(error => {
-        if (error.code === 'ENOENT') throw new Error(`当前会话没有挂载 ${image} 的 AIPE 测试镜像`)
-        throw error
-      })
-      if (!fixture.isFile()) throw new Error('AIPE 测试镜像必须是普通文件')
-
-      const state = process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state')
-      const root = join(state, 'aipe')
-      await mkdir(root, { recursive: true, mode: 0o700 })
-      const resultDirectory = await mkdtemp(join(root, `harness-${image}-`))
-      const options = inspect ? ['--inspect-only'] : strategy ? ['--strategy', strategy] : []
-      let log
-      let passed = false
-      try {
-        const { stdout, stderr } = await run('/usr/bin/timeout', [
-          '--kill-after=5s', '10m', '/usr/local/bin/aipe-linux-mvp',
-          '--case', 'auto', ...options, base, join(resultDirectory, 'run'),
-        ], { signal, maxBuffer: 1_000_000, env: { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8' } })
-        log = stdout + stderr
-        passed = stdout.split('\n').includes(inspect ? 'AIPE_INSPECTION_PASS' : 'AIPE_AUTO_MVP_PASS')
-      } catch (error) {
-        log = (error.stdout ?? '') + (error.stderr || error.message)
-      }
-      await writeFile(join(resultDirectory, 'harness.log'), log, { mode: 0o600 })
-      signal?.throwIfAborted()
-      return { passed, resultDirectory, summary: log.trim().slice(-2500) }
-    },
+async function checkImage(reference) {
+  const path = fixtures.has(reference) ? `/run/aipe-fixtures/${reference}-fixture.qcow2` : reference
+  if (!isAbsolute(path) || !path.endsWith('.qcow2')) throw new Error('请输入独立 QCOW2 文件的绝对路径')
+  const info = await lstat(path).catch(error => {
+    if (error.code === 'ENOENT') throw new Error(`找不到镜像 ${path}`)
+    throw error
   })
+  if (!info.isFile()) throw new Error('镜像必须是普通 QCOW2 文件')
+  return path
 }
 
+async function sandbox(prefix, options, image, marker, signal) {
+  await mkdir(root, { recursive: true, mode: 0o700 })
+  const resultDirectory = await mkdtemp(join(root, prefix))
+  const folder = join(resultDirectory, 'run')
+  let log
+  let passed = false
+  try {
+    const { stdout, stderr } = await run('/usr/bin/timeout', [
+      '--kill-after=5s', '10m', '/usr/local/bin/aipe-linux-mvp', ...options, image, folder,
+    ], { signal, maxBuffer: 1_000_000, env: { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8' } })
+    log = stdout + stderr
+    passed = stdout.split('\n').includes(marker)
+  } catch (error) {
+    log = (error.stdout ?? '') + (error.stderr || error.message)
+  }
+  await writeFile(join(resultDirectory, 'harness.log'), log, { mode: 0o600 })
+  signal?.throwIfAborted()
+  return { passed, resultDirectory, summary: log.trim().slice(-3500) }
+}
+
+function output(withInspection = false) {
+  return {
+    schema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        passed: { type: 'boolean', required: true },
+        resultDirectory: { type: 'string', required: true },
+        summary: { type: 'string', required: true },
+        ...(withInspection ? { inspectionId: { type: 'string' } } : {}),
+      },
+    },
+    render: (_args, result) => [{ type: 'text', text: [
+      result.passed ? '完成' : '失败',
+      ...(result.inspectionId ? [`取证编号 ${result.inspectionId}`] : []),
+      `结果目录 ${result.resultDirectory}`, result.summary,
+    ].join('\n') }],
+  }
+}
+
+const inspect = defineTool({
+  name: 'inspect_linux_boot_failure',
+  description: '启动只读 QCOW2 的独立增量盘，采集串口、fstab、GRUB 启动条目和磁盘标识。根据这些证据由你诊断。',
+  parameters: {
+    image: { type: 'string', required: true, description: '用户选定的独立 QCOW2 绝对路径。预览环境也接受样本名 fstab、grub、initramfs。' },
+  },
+  output: output(true),
+  async execute({ image }, { signal }) {
+    const base = await checkImage(image)
+    const result = await sandbox('harness-inspect-', ['--collect-evidence', '--timeout', '75'], base,
+      'AIPE_EVIDENCE_COLLECTED', signal)
+    if (!result.passed) return result
+    const evidence = JSON.parse(await readFile(join(result.resultDirectory, 'run', 'evidence.json'), 'utf8'))
+    await writeFile(join(result.resultDirectory, 'source.json'), JSON.stringify({ base, hash: evidence.base_sha256 }), { mode: 0o600 })
+    return { ...result, inspectionId: basename(result.resultDirectory), summary: JSON.stringify(evidence, null, 2) }
+  },
+})
+
+const repair = defineTool({
+  name: 'verify_linux_boot_repair',
+  description: '按你指定的修复动作和目标在独立增量盘试修，并验证二次启动、原故障复现和基础镜像哈希。',
+  parameters: {
+    inspectionId: { type: 'string', required: true, description: '同一镜像的只读取证编号' },
+    strategy: { type: 'string', enum: [...cases.keys()], required: true, description: '根据证据和用户要求选定的动作' },
+    target: { type: 'string', required: true, description: 'fstab 动作为挂载点，GRUB 动作为存在的 /boot/vmlinuz 路径，initramfs 动作为实际根分区 GPT PARTUUID' },
+  },
+  output: output(),
+  async execute({ inspectionId, strategy, target }, { signal }) {
+    if (!/^harness-inspect-[A-Za-z0-9]{6}$/.test(inspectionId)) throw new Error('需要有效的只读取证编号')
+    const { base, hash } = JSON.parse(await readFile(join(root, inspectionId, 'source.json'), 'utf8'))
+    const bootCase = cases.get(strategy)
+    if (!bootCase || !target || !/^[a-f\d]{64}$/.test(hash)) throw new Error('需要有效的动作、目标和取证记录')
+    return sandbox('harness-repair-', ['--case', bootCase, '--strategy', strategy, `--target=${target}`,
+      '--expected-sha256', hash], await checkImage(base), `AIPE_${bootCase.toUpperCase()}_MVP_PASS`, signal)
+  },
+})
+
 export function apply(ctx) {
-  ctx.tools.register(repairTool(true))
-  ctx.tools.register(repairTool(false))
+  ctx.tools.register(inspect)
+  ctx.tools.register(repair)
 }

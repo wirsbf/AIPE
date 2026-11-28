@@ -38,7 +38,7 @@ def guestfish(image, *commands, writable=False, timeout=120, capture_output=Fals
     mode = "rw" if writable else "ro"
     return subprocess.run(
         ["guestfish", f"--{mode}", "--format=qcow2", "-a", str(image),
-         "-m", f"/dev/sda1:/:{mode}:ext4", *commands],
+         "-m", f"/dev/sda1:/:{mode}:ext4", "--", *commands],
         check=True, timeout=timeout, capture_output=capture_output, text=True,
         env={**os.environ, "LIBGUESTFS_BACKEND": "direct"},
     )
@@ -62,13 +62,13 @@ def checksum(path):
 
 def validate_base(base):
     if not base.is_file():
-        raise ValueError("Expected a regular AIPE fixture image file")
+        raise ValueError("Expected a regular qcow2 image file")
     details = json.loads(subprocess.check_output(
         ["qemu-img", "info", "-f", "qcow2", "--output=json", str(base)], timeout=15,
     ))
     qcow2 = details.get("format-specific", {}).get("data", {})
     if details.get("backing-filename") or qcow2.get("data-file"):
-        raise ValueError("The fixture must be a standalone qcow2 image")
+        raise ValueError("The image must be a standalone qcow2 image")
 
 
 def create_overlay(base, overlay):
@@ -253,7 +253,7 @@ def inspect_repair(case, base, output, evidence):
     strategies = STRATEGIES[case]
     if case == "initramfs" and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.+_-]*", report["kernel_version"]):
         strategies = strategies[:1]
-    plan = {"case": case, "evidence": report, "recommended": strategies[0], "strategies": strategies}
+    plan = {"case": case, "evidence": report, "strategies": strategies}
     (output / "inspection.json").write_text(json.dumps(plan, indent=2) + "\n")
     return plan
 
@@ -275,38 +275,25 @@ def regenerate_grub(base, original, report):
     return generated
 
 
-def repair_fixture(case, base, overlay, output, evidence, agent, strategy=None):
+def repair_fixture(case, base, overlay, output, evidence, strategy, target):
     _, amend, guest_path, target_field = REPAIRS[case]
     config_name = Path(guest_path).name
-
-    def inspect():
-        plan = inspect_repair(case, base, output, evidence)
-        if strategy not in plan["strategies"]:
-            raise ValueError(f"Strategy {strategy} does not match the inspected {case} failure")
-        return {**plan["evidence"], "selected_strategy": strategy}
-
-    def repair(report, target):
-        if target != report[target_field]:
-            raise ValueError(f"The requested {target_field} does not match the inspected value")
-        original = (output / f"{config_name}.before").read_text()
-        print(f"Applying repair strategy: {strategy}", flush=True)
-        amended = (regenerate_grub(base, original, report) if strategy == "regenerate-grub"
-                   else amend(original, report, strategy))
-        if amended == original:
-            raise ValueError("The expected fixture configuration was not changed")
-        apply_repair(overlay, output, guest_path, original, amended)
-        if strategy == "rebuild-initramfs":
-            guestfish(overlay, "sh", f"/usr/sbin/update-initramfs -u -k {report['kernel_version']}",
-                      writable=True, timeout=240)
-        return {"scope": "disposable qcow2 overlay", target_field: target,
-                "strategy": strategy, "diff": f"{config_name}.diff"}
-
-    strategy = strategy or ("disable-mount" if case == "fstab" else STRATEGIES[case][0])
-    if agent:
-        agent(case, inspect, repair, evidence, output / "agent.jsonl")
-    else:
-        report = inspect()
-        repair(report, report[target_field])
+    plan = inspect_repair(case, base, output, evidence)
+    report = plan["evidence"]
+    if strategy not in plan["strategies"]:
+        raise ValueError(f"Strategy {strategy} does not match the observed {case} boot failure")
+    if target is not None and target != report[target_field]:
+        raise ValueError(f"The requested {target_field} does not match the inspected value")
+    original = (output / f"{config_name}.before").read_text()
+    print(f"Applying repair strategy: {strategy}", flush=True)
+    amended = (regenerate_grub(base, original, report) if strategy == "regenerate-grub"
+               else amend(original, report, strategy))
+    if amended == original:
+        raise ValueError("The expected fixture configuration was not changed")
+    apply_repair(overlay, output, guest_path, original, amended)
+    if strategy == "rebuild-initramfs":
+        guestfish(overlay, "sh", f"/usr/sbin/update-initramfs -u -k {report['kernel_version']}",
+                  writable=True, timeout=240)
 
 
 def fstab_failure(contents):
@@ -346,7 +333,7 @@ def boot_fault(contents):
     return None
 
 
-def wait_for_boot(overlay, log, firmware, accelerators, expected_case, timeout):
+def wait_for_boot(overlay, log, firmware, accelerators, expected_case, timeout, *, capture=False):
     code, template = firmware
     variables = log.with_suffix(".vars.fd")
     shutil.copyfile(template, variables)
@@ -372,11 +359,18 @@ def wait_for_boot(overlay, log, firmware, accelerators, expected_case, timeout):
                 ready = (READY in contents or "Reached target local-fs.target" in contents) and (
                     "Reached target multi-user.target" in contents
                 )
+                if capture:
+                    # Stop at interactive prompts without diagnosing the boot failure.
+                    if (ready or emergency or "Press any key to continue" in contents or "(initramfs)" in contents
+                            or machine.poll() is not None):
+                        return
+                    time.sleep(0.25)
+                    continue
                 observed = boot_fault(contents)
                 if (expected_case and ready) or (not expected_case and (emergency or observed)):
                     raise RuntimeError(f"Guest reached the wrong boot target, see {log}")
                 if expected_case and observed:
-                    if expected_case not in {"auto", observed[0]}:
+                    if expected_case != observed[0]:
                         raise RuntimeError(f"Expected {expected_case}, observed {observed[0]}, see {log}")
                     print(observed[1], flush=True)
                     return observed
@@ -385,7 +379,8 @@ def wait_for_boot(overlay, log, firmware, accelerators, expected_case, timeout):
                 if machine.poll() is not None:
                     raise RuntimeError(f"QEMU exited before the expected boot target, see {log}")
                 time.sleep(0.25)
-            raise RuntimeError(f"Timed out waiting for the expected boot target, see {log}")
+            if not capture:
+                raise RuntimeError(f"Timed out waiting for the expected boot target, see {log}")
         finally:
             if machine.poll() is None:
                 machine.terminate()
@@ -395,13 +390,46 @@ def wait_for_boot(overlay, log, firmware, accelerators, expected_case, timeout):
                     machine.kill()
 
 
-def run_demo(base, output, accel, timeout, case="fstab", agent=None, strategy=None, inspect_only=False):
+def collect_evidence(base, output, log):
+    fstab = output / "fstab.txt"
+    grub = output / "grub.cfg"
+    facts = guestfish(
+        base, "list-filesystems", ":", "-part-get-gpt-guid", "/dev/sda", "1", ":",
+        "-download", "/etc/fstab", str(fstab), ":", "-download", GRUB_CONFIG, str(grub), ":",
+        "-ls", "/boot", capture_output=True,
+    ).stdout.splitlines()
+    filesystems = {}
+    for line in facts:
+        device, _, kind = line.partition(": ")
+        if re.fullmatch(r"/dev/sda[0-9]+", device) and kind != "unknown":
+            uuid_output = guestfish(base, "-vfs-uuid", device, capture_output=True).stdout.strip()
+            filesystems[device] = {"type": kind, "uuid": uuid_output}
+    def read_config(path, limit):
+        if not path.exists():
+            return ""
+        with path.open(errors="replace") as handle:
+            return handle.read(limit)
+
+    config = read_config(grub, 64 * 1024)
+    return {
+        "serial_tail": ANSI_ESCAPE.sub("", log.read_text(errors="replace"))[-5000:],
+        "fstab": read_config(fstab, 4000),
+        "grub_boot_entries": [line.strip()[:400] for line in config.splitlines()
+                              if re.match(r"\s*(linux|initrd)(?:efi)?\s", line)][:20],
+        "boot_files": [line for line in facts if line.startswith(("vmlinuz", "initrd"))][:30],
+        "filesystems": filesystems,
+        "partition_1_gpt_id": next((line.lower() for line in facts if re.fullmatch(r"[\da-fA-F-]{36}", line)), None),
+    }
+
+
+def run_demo(base, output, accel, timeout, case, strategy, target, capture, expected_sha256):
     validate_base(base)
     firmware = ovmf_firmware()
-    output.mkdir()
     original_hash = checksum(base)
+    if expected_sha256 and original_hash != expected_sha256:
+        raise ValueError("The image has changed since evidence collection")
+    output.mkdir()
     accelerators = ["-accel", "kvm", "-accel", "tcg"] if accel == "auto" else ["-accel", accel]
-    requested_case = case
 
     def boot(name, overlay, expected_case):
         print(f"Booting {name} fixture", flush=True)
@@ -413,16 +441,21 @@ def run_demo(base, output, accel, timeout, case="fstab", agent=None, strategy=No
     try:
         broken = output / "broken.qcow2"
         create_overlay(base, broken)
-        case, evidence = boot("broken", broken, requested_case)
-        print(f"Detected boot fault: {case}", flush=True)
-        if inspect_only:
-            print(json.dumps(inspect_repair(case, base, output, evidence)), flush=True)
+        if capture:
+            log = output / "broken.log"
+            wait_for_boot(broken, log, firmware, accelerators, None, timeout, capture=True)
+            try:
+                evidence = collect_evidence(base, output, log)
+            except (subprocess.SubprocessError, OSError) as error:
+                evidence = {"serial_tail": ANSI_ESCAPE.sub("", log.read_text(errors="replace"))[-5000:],
+                            "filesystem_inspection_error": str(error)[:500]}
+            evidence["base_sha256"] = original_hash
+            (output / "evidence.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n")
         else:
+            _, evidence = boot("broken", broken, case)
             repaired = output / "repaired.qcow2"
             create_overlay(base, repaired)
-            if requested_case == "auto" and strategy is None:
-                strategy = STRATEGIES[case][0]
-            repair_fixture(case, base, repaired, output, evidence, agent, strategy)
+            repair_fixture(case, base, repaired, output, evidence, strategy, target)
             boot("repaired", repaired, None)
             fresh = output / "fresh.qcow2"
             create_overlay(base, fresh)
@@ -434,40 +467,33 @@ def run_demo(base, output, accel, timeout, case="fstab", agent=None, strategy=No
         if final_hash != original_hash:
             raise RuntimeError("The fixture base image changed")
     print(f"Base SHA-256 unchanged: {final_hash}", flush=True)
-    if inspect_only:
-        print("AIPE_INSPECTION_PASS", flush=True)
+    if capture:
+        print("AIPE_EVIDENCE_COLLECTED", flush=True)
         return
-    if agent:
-        print("AIPE_AGENT_BOOT_VERIFIED", flush=True)
     print(f"AIPE_{case.upper()}_MVP_PASS", flush=True)
-    if requested_case == "auto":
-        print("AIPE_AUTO_MVP_PASS", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("base", type=Path, help="Debian 13 fixture made by prepare-linux-fixture.py")
+    parser.add_argument("base", type=Path, help="Standalone Debian 13 UEFI qcow2 image")
     parser.add_argument("output", type=Path, help="A new directory for disposable overlays and logs")
-    parser.add_argument("--case", choices=("auto", *FAULT_LABELS), default="fstab")
-    parser.add_argument("--agent", action="store_true", help="Use the model to diagnose and request the overlay repair")
-    parser.add_argument("--inspect-only", action="store_true", help="Reproduce and inspect without applying a repair")
+    parser.add_argument("--case", choices=FAULT_LABELS, default="fstab")
+    parser.add_argument("--collect-evidence", action="store_true", help="Collect raw boot and disk facts without a repair")
     parser.add_argument("--strategy", choices=[name for choices in STRATEGIES.values() for name in choices])
+    parser.add_argument("--target", help="Mount path, kernel path, or root PARTUUID confirmed from the evidence")
+    parser.add_argument("--expected-sha256", help="Digest captured during the prior evidence collection")
     parser.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
     parser.add_argument("--timeout", type=int, default=120, help="Seconds allowed per boot")
     args = parser.parse_args()
-    if args.inspect_only and (args.strategy or args.agent):
-        parser.error("--inspect-only does not apply a strategy or call a model")
+    if args.collect_evidence and any((args.strategy, args.target, args.expected_sha256)):
+        parser.error("Evidence collection does not take repair arguments")
+    if not args.collect_evidence and args.strategy not in STRATEGIES[args.case]:
+        parser.error("Choose an explicit strategy for the requested case")
+    if args.expected_sha256 and (not re.fullmatch(r"[0-9a-f]{64}", args.expected_sha256) or not args.target):
+        parser.error("A prior inspection digest requires a valid SHA-256 and an explicit target")
     try:
-        agent = None
-        if args.agent:
-            agent_path = Path(__file__).resolve().parents[1] / "agent-core"
-            if not agent_path.is_dir():
-                agent_path = Path("/usr/local/lib/aipe")
-            sys.path.insert(0, str(agent_path))
-            from aipe_agent import run_agent
-            agent = run_agent
         run_demo(args.base.resolve(strict=True), args.output.resolve(), args.accel, args.timeout,
-                 args.case, agent, args.strategy, args.inspect_only)
+                 args.case, args.strategy, args.target, args.collect_evidence, args.expected_sha256)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"AIPE_{args.case.upper()}_MVP_FAIL: {error}", file=sys.stderr)
         return 1

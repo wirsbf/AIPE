@@ -29,5 +29,11 @@ chmod 444 "$work/base.qcow2"
 . /etc/os-release
 test "$ID:$VERSION_ID:$VERSION_CODENAME" = debian:13:trixie
 printf 'AIPE_LIVE_SYSTEM %s\n' "$PRETTY_NAME"
-aipe-linux-mvp --case "$fixture_case" "$work/base.qcow2" "$work/run"
+case "$fixture_case" in
+    fstab) strategy=disable-mount ;;
+    grub) strategy=restore-kernel-path ;;
+    initramfs) strategy=restore-root-partuuid ;;
+    *) exit 2 ;;
+esac
+aipe-linux-mvp --case "$fixture_case" --strategy "$strategy" "$work/base.qcow2" "$work/run"
 printf 'AIPE_LIVE_DEMO_PASS\n'

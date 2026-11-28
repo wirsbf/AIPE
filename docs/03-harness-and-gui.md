@@ -4,6 +4,8 @@
 
 返回主文档：[AI 自动修复系统 U 盘 — 总览与主架构设计（Master）](architecture.md)
 
+本文保留项目初始设计。当前 Linux MVP 由官方 DeepSeek Harness 负责诊断与修复编排，实际入口和验收步骤见 [Linux MVP 复现步骤](linux-mvp-reproduction.md)。
+
 ## 一、模型与 Harness 架构设计
 
 ### 1. 双模推理路由
