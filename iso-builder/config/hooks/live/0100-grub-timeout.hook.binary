@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+
+printf '\nset timeout=5\n' >> boot/grub/config.cfg

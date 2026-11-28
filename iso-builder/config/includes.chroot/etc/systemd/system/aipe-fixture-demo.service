@@ -1,0 +1,14 @@
+[Unit]
+Description=AIPE fstab integration demo
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/grep -Fx AIPE-QEMU-Fixture /sys/class/dmi/id/product_name
+ExecStart=/usr/local/lib/aipe/run-fixture-demo
+StandardOutput=journal+console
+StandardError=inherit
+TimeoutStartSec=12min
+
+[Install]
+WantedBy=multi-user.target

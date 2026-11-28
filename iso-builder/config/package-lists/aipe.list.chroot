@@ -1,0 +1,9 @@
+live-boot
+live-config
+live-config-systemd
+linux-image-amd64
+python3
+guestfish
+qemu-system-x86
+qemu-utils
+ovmf

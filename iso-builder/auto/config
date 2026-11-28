@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+lb config noauto \
+    --architecture amd64 \
+    --distribution trixie \
+    --binary-images iso-hybrid \
+    --bootloaders grub-efi \
+    --archive-areas main \
+    --apt-recommends false \
+    --debian-installer none \
+    --iso-application "AIPE Linux MVP" \
+    --iso-volume "AIPE_LINUX_MVP" \
+    --bootappend-live "boot=live components console=tty0 console=ttyS0,115200n8 systemd.show_status=1" \
+    "$@"
