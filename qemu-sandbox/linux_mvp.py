@@ -88,12 +88,35 @@ def apply_repair(overlay, output, guest_path, original, repaired):
     print(diff, end="", flush=True)
 
 
-def repair_fstab(overlay, output):
-    original_path = output / "fstab.before"
-    guestfish(overlay, "download", "/etc/fstab", str(original_path))
-    original = original_path.read_text()
+def inspect_fstab(base, output, evidence):
+    config = output / "fstab.before"
+    filesystems = guestfish(
+        base, "download", "/etc/fstab", str(config), ":", "list-filesystems", capture_output=True,
+    ).stdout.splitlines()
+    if not evidence or MOUNT_POINT not in evidence or config.read_text().splitlines().count(FAULT) != 1:
+        raise ValueError("Expected one AIPE fstab entry matching the observed mount failure")
+    uuid_commands = []
+    for filesystem in filesystems:
+        device, _, kind = filesystem.partition(": ")
+        if kind and kind != "unknown":
+            uuid_commands.extend(("vfs-uuid", device, ":"))
+    if not uuid_commands:
+        raise ValueError("Could not inspect the filesystems attached to the test system")
+    uuids = guestfish(base, *uuid_commands[:-1], capture_output=True).stdout.lower().splitlines()
+    if MISSING_UUID in uuids:
+        raise ValueError("The fstab UUID exists on the test disk")
+    return {
+        "boot_error": evidence, "fstab_entry": FAULT, "mount_point": MOUNT_POINT,
+        "missing_uuid": MISSING_UUID, "matching_filesystem": None,
+    }
+
+
+def amend_fstab(original, mount_point):
     lines = original.splitlines(keepends=True)
-    matches = [index for index, line in enumerate(lines) if line.rstrip("\n") == FAULT]
+    matches = [
+        index for index, line in enumerate(lines)
+        if line.rstrip("\n") == FAULT and line.split()[1] == mount_point
+    ]
     if len(matches) != 1:
         raise ValueError("Expected exactly one matching AIPE fixture fstab entry")
     index = matches[0]
@@ -101,31 +124,38 @@ def repair_fstab(overlay, output):
         "# AIPE fixture: disabled unavailable required mount\n",
         "# " + lines[index],
     ]
-    apply_repair(overlay, output, "/etc/fstab", original, "".join(lines))
+    return "".join(lines)
 
 
-def repair_grub(overlay, output):
-    original_path = output / "grub.cfg.before"
+def inspect_grub(base, output, evidence):
+    config = output / "grub.cfg.before"
     boot_files = set(guestfish(
-        overlay, "download", GRUB_CONFIG, str(original_path), ":", "ls", "/boot",
+        base, "download", GRUB_CONFIG, str(config), ":", "ls", "/boot",
         capture_output=True,
     ).stdout.splitlines())
-    original = original_path.read_text()
-    candidates = {
-        f"/boot/vmlinuz-{initrd.removeprefix('initrd.img-')}"
+    original = config.read_text()
+    pairs = {
+        (f"/boot/vmlinuz-{initrd.removeprefix('initrd.img-')}", f"/boot/{initrd}")
         for initrd in GRUB_INITRD_ENTRY.findall(original)
         if initrd in boot_files and f"vmlinuz-{initrd.removeprefix('initrd.img-')}" in boot_files
     }
-    if len(candidates) != 1 or Path(GRUB_MISSING_KERNEL).name in boot_files:
+    configured = {entry[1] for entry in GRUB_LINUX_ENTRY.findall(original)}
+    if not evidence or GRUB_MISSING_KERNEL not in evidence or GRUB_MISSING_KERNEL not in configured:
+        raise ValueError("Expected an AIPE GRUB kernel reference matching the observed failure")
+    if len(pairs) != 1 or Path(GRUB_MISSING_KERNEL).name in boot_files:
         raise ValueError("Expected one installed kernel matching the GRUB initrd")
-    kernel = candidates.pop()
-    repaired = GRUB_LINUX_ENTRY.sub(
+    kernel, initrd = pairs.pop()
+    return {
+        "boot_error": evidence, "missing_kernel": GRUB_MISSING_KERNEL,
+        "kernel_path": kernel, "initrd_path": initrd,
+    }
+
+
+def amend_grub(original, kernel):
+    return GRUB_LINUX_ENTRY.sub(
         lambda entry: entry[1] + (kernel if entry[2] == GRUB_MISSING_KERNEL else entry[2]),
         original,
     )
-    if repaired == original:
-        raise ValueError("Expected the AIPE missing kernel path in a GRUB linux entry")
-    apply_repair(overlay, output, GRUB_CONFIG, original, repaired)
 
 
 def configured_roots(config):
@@ -172,28 +202,44 @@ def inspect_initramfs(base, output, evidence):
     return {
         "initramfs_alert": evidence,
         "configured_root_partuuid": MISSING_ROOT,
-        "root_partition": {"device": "/dev/sda1", "partuuid": partuuid, "filesystem": filesystem},
+        "root_partition": "/dev/sda1", "partuuid": partuuid, "filesystem": filesystem,
         "fstab_root": roots[0],
     }
 
 
-def repair_initramfs(base, overlay, output, evidence, agent):
+def amend_initramfs(original, partuuid):
+    return replace_root(original, MISSING_ROOT, partuuid)
+
+
+REPAIRS = {
+    "fstab": (inspect_fstab, amend_fstab, "/etc/fstab", "mount_point"),
+    "grub": (inspect_grub, amend_grub, GRUB_CONFIG, "kernel_path"),
+    "initramfs": (inspect_initramfs, amend_initramfs, GRUB_CONFIG, "partuuid"),
+}
+
+
+def repair_fixture(case, base, overlay, output, evidence, agent):
+    inspect_fixture, amend, guest_path, target_field = REPAIRS[case]
+    config_name = Path(guest_path).name
+
     def inspect():
-        return inspect_initramfs(base, output, evidence)
+        return inspect_fixture(base, output, evidence)
 
     def repair(report, target):
-        if target != report["root_partition"]["partuuid"]:
-            raise ValueError("The requested PARTUUID does not match the inspected root partition")
-        original = (output / "grub.cfg.before").read_text()
-        amended = replace_root(original, MISSING_ROOT, target)
-        apply_repair(overlay, output, GRUB_CONFIG, original, amended)
-        return {"scope": "disposable qcow2 overlay", "root_partuuid": target, "diff": "grub.cfg.diff"}
+        if target != report[target_field]:
+            raise ValueError(f"The requested {target_field} does not match the inspected value")
+        original = (output / f"{config_name}.before").read_text()
+        amended = amend(original, target)
+        if amended == original:
+            raise ValueError("The expected fixture configuration was not changed")
+        apply_repair(overlay, output, guest_path, original, amended)
+        return {"scope": "disposable qcow2 overlay", target_field: target, "diff": f"{config_name}.diff"}
 
     if agent:
-        agent(inspect, repair, evidence, output / "agent.jsonl")
+        agent(case, inspect, repair, evidence, output / "agent.jsonl")
     else:
         report = inspect()
-        repair(report, report["root_partition"]["partuuid"])
+        repair(report, report[target_field])
 
 
 def fstab_failure(contents):
@@ -286,10 +332,7 @@ def run_demo(base, output, accel, timeout, case="fstab", agent=None):
             log = output / f"{name}.log"
             create_overlay(base, overlay)
             if not expect_fault:
-                if case == "initramfs":
-                    repair_initramfs(base, overlay, output, reproduced, agent)
-                else:
-                    {"fstab": repair_fstab, "grub": repair_grub}[case](overlay, output)
+                repair_fixture(case, base, overlay, output, reproduced, agent)
             print(f"Booting {name} fixture", flush=True)
             observed = wait_for_boot(overlay, log, firmware, accelerators, fault_evidence, expect_fault, timeout)
             if name == "broken":
@@ -312,12 +355,10 @@ def main():
     parser.add_argument("base", type=Path, help="Debian 13 fixture made by prepare-linux-fixture.py")
     parser.add_argument("output", type=Path, help="A new directory for disposable overlays and logs")
     parser.add_argument("--case", choices=FAULT_LABELS, default="fstab")
-    parser.add_argument("--agent", action="store_true", help="Use the model tool loop for the initramfs case")
+    parser.add_argument("--agent", action="store_true", help="Use the model to diagnose and request the overlay repair")
     parser.add_argument("--accel", choices=("auto", "kvm", "tcg"), default="auto")
     parser.add_argument("--timeout", type=int, default=120, help="Seconds allowed per boot")
     args = parser.parse_args()
-    if args.agent and args.case != "initramfs":
-        parser.error("--agent currently supports --case initramfs")
     try:
         agent = None
         if args.agent:

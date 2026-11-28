@@ -45,7 +45,7 @@ AIPE 计划以 Debian Live 为底座，为 Linux 和 Windows 提供离线诊断�
 
 ## GNOME 工作台预览
 
-GNOME Live 版登录后打开 AIPE 工作台。选择 GRUB 或 `fstab` 后，点击“运行沙盒验证”可查看故障复现、试修、二次启动、基础镜像校验以及配置差异。预览器通过只读共享提供两份测试镜像。直接启动 ISO 时，也可以在工作台里选择已生成的 `qcow2` 测试镜像。
+GNOME Live 版登录后打开 AIPE 工作台。选择故障用例并点击“运行 Agent 验证”，即可查看故障复现、模型诊断、增量盘试修、二次启动及基础镜像校验。预览器通过只读共享提供测试镜像和本地模型。也可以从工作台里选择已有的 `qcow2` 测试镜像。
 
 在当前 GNOME 会话中，可导出 GTK 与 Shell 主题、图标、光标和 Dash to Dock 的外观设置。导出目录保存在本地 `build/` 下。省略 `AIPE_GNOME_PROFILE` 可以构建 Debian 默认外观的 GNOME 版。
 
@@ -53,13 +53,19 @@ GNOME Live 版登录后打开 AIPE 工作台。选择 GRUB 或 `fstab` 后，点
 ./iso-builder/export-gnome-profile.py build/gnome-profile
 AIPE_DESKTOP=gnome AIPE_GNOME_PROFILE=build/gnome-profile \
     ./iso-builder/build-iso.sh build/gnome-live
-./test-fixtures/launch-workbench.py build/gnome-live/aipe-live-amd64.iso \
-    build/grub-fixture.qcow2 build/fstab-fixture.qcow2 build/gnome-preview
 ```
 
-### 运行 initramfs Agent
+### 运行三个 Linux Agent 用例
 
-选择“initramfs 找不到根分区”后，工作台会调用实际模型。当前用例提供两个受控工具。模型先调用 `inspect_root_partition` 获取真实 GPT PARTUUID，再调用 `repair_root_in_overlay` 提交目标 PARTUUID 和理由。执行器核对工具读取的标识，并把修改限制在本轮 QEMU 增量盘内。工具调用及结果记录在“Agent 记录”和结果目录的 `agent.jsonl`，QEMU 启动验收单独记录为 `AIPE_AGENT_BOOT_VERIFIED`。
+先按上面的步骤准备三个测试镜像及 GNOME Live ISO。工作台会向模型提供本次故障的串口证据，并为每个用例开放一项只读诊断工具和一项受控试修工具。
+
+| 用例 | 只读诊断 | 增量盘试修 |
+| --- | --- | --- |
+| `fstab` 必需挂载缺失 | `inspect_fstab_mount` 读取失败的挂载项，并核对所引用的 UUID 是否存在 | `disable_fstab_mount_in_overlay` 注释模型指定的测试挂载项 |
+| GRUB 内核路径错误 | `inspect_grub_kernel` 查找与配置中的 initrd 唯一匹配的已安装内核 | `repair_grub_kernel_in_overlay` 写入模型提交的内核路径 |
+| initramfs 找不到根分区 | `inspect_root_partition` 核对启动参数、GPT 分区和 `fstab` 根挂载记录 | `repair_root_in_overlay` 写入模型提交的 GPT PARTUUID |
+
+只读检查通过后，Agent 才能调用试修工具，该工具只接受检查确认的目标值。执行器再次核对模型参数，只在本轮 QEMU 增量盘中写入。工具调用及结果保存在“Agent 记录”和结果目录的 `agent.jsonl`。工作台只有在工具调用完成、QEMU 验证修复后的启动、全新增量盘复现原故障、基础镜像哈希一致后，才显示验证通过。启动验收标记为 `AIPE_AGENT_BOOT_VERIFIED`。
 
 ```sh
 ./test-fixtures/prepare-agent-model.py build/agent-model
@@ -68,9 +74,9 @@ AIPE_DESKTOP=gnome AIPE_GNOME_PROFILE=build/gnome-profile \
     build/grub-fixture.qcow2 build/fstab-fixture.qcow2 build/gnome-agent-preview
 ```
 
-准备脚本校验固定版本的 llama.cpp CPU 运行时和 Qwen3 1.7B Q4_K_M 的 SHA-256。运行时与模型通过只读共享传入虚拟机，模型服务只监听 Live 系统内的 `127.0.0.1:8091`。选择该用例要求模型返回有效工具调用。
+准备脚本校验固定版本的 llama.cpp CPU 运行时和 Qwen3 1.7B Q4_K_M 的 SHA-256。运行时与模型通过只读共享传入虚拟机，模型服务只监听 Live 系统内的 `127.0.0.1:8091`。进入工作台后逐项选择并运行，查看每次的“Agent 记录”和“修复差异”。
 
-命令行可在 `linux_mvp.py` 上使用 `--case initramfs --agent` 运行相同流程。调用前需启动支持工具调用的 OpenAI 兼容模型服务。默认地址为 `http://127.0.0.1:8091/v1`，模型名为 `aipe-qwen3`，可通过 `AIPE_AGENT_BASE_URL`、`AIPE_AGENT_MODEL` 和 `AIPE_AGENT_API_KEY` 配置。
+命令行可在 `linux_mvp.py` 上为 `--case fstab`、`--case grub` 或 `--case initramfs` 加上 `--agent`。调用前需启动支持工具调用的 OpenAI 兼容模型服务。默认地址为 `http://127.0.0.1:8091/v1`，模型名为 `aipe-qwen3`，可通过 `AIPE_AGENT_BASE_URL`、`AIPE_AGENT_MODEL` 和 `AIPE_AGENT_API_KEY` 配置。省略 `--agent` 可独立运行确定性试修。
 
 QEMU 预览使用 1920×1080。普通预览分配 6 GiB 内存，加载本地模型时分配 8 GiB。镜像构建需要与命令行版相同的 Docker 工具链。工作台的每次运行会将结果保存在 Live 会话的 `~/.local/state/aipe/`，可通过“打开结果目录”查看。
 
