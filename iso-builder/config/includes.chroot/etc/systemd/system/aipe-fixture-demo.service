@@ -1,5 +1,5 @@
 [Unit]
-Description=AIPE fstab integration demo
+Description=AIPE Linux boot repair demo
 After=local-fs.target
 
 [Service]

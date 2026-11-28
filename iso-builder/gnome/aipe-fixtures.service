@@ -1,0 +1,15 @@
+[Unit]
+Description=AIPE read-only workbench fixtures
+After=local-fs.target
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/usr/bin/grep -Fqx AIPE-QEMU-Workbench /sys/class/dmi/id/product_name
+ExecStartPre=/usr/bin/install -d -m 0755 /run/aipe-fixtures
+ExecStart=/usr/bin/mount -t 9p -o ro,trans=virtio,version=9p2000.L aipe_fixtures /run/aipe-fixtures
+ExecStop=/usr/bin/umount /run/aipe-fixtures
+
+[Install]
+WantedBy=graphical.target

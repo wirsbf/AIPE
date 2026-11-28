@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot the AIPE ISO under UEFI and verify the fstab demo runs inside Debian Live."""
+"""Boot the AIPE ISO under UEFI and verify a Linux boot repair inside Debian Live."""
 
 import argparse
 from pathlib import Path
@@ -9,10 +9,10 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "qemu-sandbox"))
-from fstab_mvp import checksum, ovmf_firmware, validate_base
+from linux_mvp import FAULT_LABELS, checksum, ovmf_firmware, validate_base
 
 
-def boot_live(iso, base, log, timeout):
+def boot_live(iso, base, log, timeout, case):
     if not iso.is_file():
         raise ValueError("Expected the AIPE Live ISO image file")
     validate_base(base)
@@ -24,6 +24,7 @@ def boot_live(iso, base, log, timeout):
         share = scratch / "share"
         share.mkdir()
         shutil.copyfile(base, share / "base.qcow2")
+        (share / "case").write_text(f"{case}\n")
         variables = scratch / "live.vars.fd"
         shutil.copyfile(vars_template, variables)
         command = [
@@ -45,10 +46,11 @@ def boot_live(iso, base, log, timeout):
     contents = log.read_text(errors="replace")
     for marker in (
         "AIPE_LIVE_SYSTEM Debian GNU/Linux 13",
-        "broken: emergency.target verified",
+        f"broken: {FAULT_LABELS[case]} verified",
         "repaired: multi-user.target verified",
-        "fresh: emergency.target verified",
+        f"fresh: {FAULT_LABELS[case]} verified",
         f"Base SHA-256 unchanged: {base_hash}",
+        f"AIPE_{case.upper()}_MVP_PASS",
         "AIPE_LIVE_DEMO_PASS",
     ):
         if marker not in contents:
@@ -62,14 +64,15 @@ def main():
     parser.add_argument("iso", type=Path)
     parser.add_argument("fixture", type=Path)
     parser.add_argument("log", type=Path, help="A new file for the Live serial log")
+    parser.add_argument("--case", choices=FAULT_LABELS, default="fstab")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
     try:
-        boot_live(args.iso.resolve(), args.fixture.resolve(), args.log.resolve(), args.timeout)
+        boot_live(args.iso.resolve(), args.fixture.resolve(), args.log.resolve(), args.timeout, args.case)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"Live integration failed: {error}. Serial log: {args.log}", file=sys.stderr)
         return 1
-    print(f"Debian Live fstab integration passed. Serial log: {args.log}")
+    print(f"Debian Live {args.case} integration passed. Serial log: {args.log}")
     return 0
 
 

@@ -18,6 +18,10 @@ trap '
     systemctl --no-block poweroff
 ' EXIT
 mount -t 9p -o ro,trans=virtio,version=9p2000.L aipe_fixture "$work/share"
+fixture_case=fstab
+if [ -f "$work/share/case" ]; then
+    IFS= read -r fixture_case < "$work/share/case"
+fi
 cp --sparse=always "$work/share/base.qcow2" "$work/base.qcow2"
 umount "$work/share"
 chmod 444 "$work/base.qcow2"
@@ -25,5 +29,5 @@ chmod 444 "$work/base.qcow2"
 . /etc/os-release
 test "$ID:$VERSION_ID:$VERSION_CODENAME" = debian:13:trixie
 printf 'AIPE_LIVE_SYSTEM %s\n' "$PRETTY_NAME"
-aipe-fstab-mvp "$work/base.qcow2" "$work/run"
+aipe-linux-mvp --case "$fixture_case" "$work/base.qcow2" "$work/run"
 printf 'AIPE_LIVE_DEMO_PASS\n'

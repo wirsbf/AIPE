@@ -4,9 +4,13 @@ AIPE 计划以 Debian Live 为底座，为 Linux 和 Windows 提供离线诊断�
 
 ## Linux MVP
 
-当前实现覆盖 Debian 13 UEFI 测试镜像中一条指向不存在 UUID 的 `fstab` 必须挂载项。程序先用一份增量镜像复现 `emergency.target`，然后在另一份增量镜像中注释这条测试项，并验证系统到达 `multi-user.target`。最后从基础镜像重新创建增量盘，确认故障仍可复现，并比较基础镜像的前后 SHA-256。
+在 amd64 Linux 上准备 Docker、Python 3.11+、curl、`guestfish`、QEMU 和 OVMF。ISO 在特权 Docker 容器内通过 `live-build` 构建，端到端验证需要宿主机 KVM。测试镜像通过只读共享传入 Live 环境，每轮启动使用独立的 `qcow2` 增量盘。修复后的来宾系统必须到达 `multi-user.target`，换回全新增量盘后必须重新出现原故障，且基础镜像的前后 SHA-256 必须一致。
 
-在 amd64 Linux 上准备 Docker、Python 3.11+、curl、`guestfish`、QEMU 和 OVMF。ISO 在 Docker 容器内构建，构建阶段需要特权容器运行 `live-build`。以下命令从仓库根目录运行。
+构建默认使用 `debian:trixie-slim`。如需复用本机已有的 Debian 13 容器镜像，可通过 `AIPE_BUILDER_BASE` 指定。可用 `AIPE_BUILD_CACHE` 指定专用 Docker 卷，复用 `live-build` 下载缓存。以下命令从仓库根目录运行。
+
+### `fstab` 引用缺失的 UUID
+
+测试镜像的一条必需挂载项指向不存在的 UUID，Debian 因挂载失败进入 `emergency.target`。试修只在增量盘中注释这条测试项。
 
 ```sh
 ./iso-builder/build-iso.sh
@@ -14,15 +18,35 @@ AIPE 计划以 Debian Live 为底座，为 Linux 和 Windows 提供离线诊断�
 ./test-fixtures/run-live-demo.py build/aipe-live-amd64.iso build/fstab-fixture.qcow2 build/live-demo.log
 ```
 
-第三步需要宿主机 KVM，从 UEFI 启动 ISO，通过只读共享传入测试镜像，随后在 Debian Live 内运行 QEMU 验证。测试成功时，串口日志以 `AIPE_LIVE_DEMO_PASS` 标记结果。重复验证时可复用测试镜像，并为串口日志指定新文件名。
+开发时可在宿主机运行 `./qemu-sandbox/fstab_mvp.py build/fstab-fixture.qcow2 build/fstab-direct`，保留每次启动的日志、`fstab.diff` 和 `base.sha256`。
 
-构建默认使用 `debian:trixie-slim`。如需复用本机已有的 Debian 13 容器镜像，可通过 `AIPE_BUILDER_BASE` 指定。可用 `AIPE_BUILD_CACHE` 指定专用 Docker 卷，复用 `live-build` 下载缓存。
+### GRUB 指向不存在的内核
 
-开发时也可以在宿主机直接运行同样的测试，保留每次启动的日志、`fstab.diff` 和 `base.sha256`。
+测试镜像的 `/boot/grub/grub.cfg` 指向不存在的内核，GRUB 在 Linux 启动前报 `file … not found`。试修读取 `/boot` 中的文件名和 GRUB 配置里的 initrd 引用，找到唯一匹配的内核路径后，只在增量盘里替换错误的 `linux` 条目。验收覆盖 Debian 13 的 UEFI 单盘测试镜像。
 
 ```sh
-./qemu-sandbox/fstab_mvp.py build/fstab-fixture.qcow2 build/fstab-direct
+./iso-builder/build-iso.sh build/grub-live
+./test-fixtures/prepare-linux-fixture.py --case grub build/grub-fixture.qcow2
+./test-fixtures/run-live-demo.py --case grub build/grub-live/aipe-live-amd64.iso build/grub-fixture.qcow2 build/grub-live-demo.log
 ```
+
+端到端通过时，串口日志包含 `AIPE_GRUB_MVP_PASS` 和 `AIPE_LIVE_DEMO_PASS`。重复验证时可复用测试镜像，并为串口日志指定新文件名。开发时可在宿主机运行 `./qemu-sandbox/linux_mvp.py --case grub build/grub-fixture.qcow2 build/grub-direct`，保留每次启动的日志、`grub.cfg.diff` 和 `base.sha256`。
+
+## GNOME 工作台预览
+
+GNOME Live 版登录后打开 AIPE 工作台。选择 GRUB 或 `fstab` 后，点击“运行沙盒验证”可查看故障复现、试修、二次启动、基础镜像校验以及配置差异。预览器通过只读共享提供两份测试镜像。直接启动 ISO 时，也可以在工作台里选择已生成的 `qcow2` 测试镜像。
+
+在当前 GNOME 会话中，可导出 GTK 与 Shell 主题、图标、光标和 Dash to Dock 的外观设置。导出目录保存在本地 `build/` 下。省略 `AIPE_GNOME_PROFILE` 可以构建 Debian 默认外观的 GNOME 版。
+
+```sh
+./iso-builder/export-gnome-profile.py build/gnome-profile
+AIPE_DESKTOP=gnome AIPE_GNOME_PROFILE=build/gnome-profile \
+    ./iso-builder/build-iso.sh build/gnome-live
+./test-fixtures/launch-workbench.py build/gnome-live/aipe-live-amd64.iso \
+    build/grub-fixture.qcow2 build/fstab-fixture.qcow2 build/gnome-preview
+```
+
+QEMU 预览使用 1920×1080，启动时分配 6 GiB 内存。镜像构建需要与命令行版相同的 Docker 工具链。工作台的每次运行会将结果保存在 Live 会话的 `~/.local/state/aipe/`，可通过“打开结果目录”查看。
 
 ## 设计文档
 
@@ -37,6 +61,7 @@ AIPE 计划以 Debian Live 为底座，为 Linux 和 Windows 提供离线诊断�
 | --- | --- |
 | [`docs/`](docs/) | Notion 架构总览与三个模块的设计文档 |
 | [`iso-builder/`](iso-builder/) | Debian `live-build` 根目录，用于构建配置、引导菜单、包清单和镜像内配置 |
+| [`desktop/`](desktop/) | GNOME Live 的 Linux 沙盒验证工作台 |
 | [`agent-core/`](agent-core/) | 在线与离线推理路由、上下文编排和 OCR |
 | [`mcp-tools/`](mcp-tools/) | 只读诊断、沙盒试修和审批后写入工具 |
 | [`qemu-sandbox/`](qemu-sandbox/) | 写时复制快照、QMP 遥测和 noVNC 桥接 |
