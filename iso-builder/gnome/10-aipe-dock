@@ -1,0 +1,5 @@
+[org/gnome/shell]
+enabled-extensions=['dash-to-dock@micxgx.gmail.com']
+disable-user-extensions=false
+[org/gnome/shell/extensions/dash-to-dock]
+dock-position='BOTTOM'

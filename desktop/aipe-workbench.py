@@ -18,10 +18,12 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk
 
 
 CASES = (
-    ("grub", "GRUB 内核路径错误", "Agent 检查内核路径，并核对安装的内核和 initrd。", "grub.cfg.diff"),
-    ("fstab", "fstab 必需挂载缺失", "Agent 核对失败的挂载项和测试盘上的文件系统 UUID。", "fstab.diff"),
-    ("initramfs", "initramfs 找不到根分区", "Agent 核对内核启动参数和 GPT 根分区标识。", "grub.cfg.diff"),
+    ("auto", "自动诊断与试修", "选择测试镜像，工作台会根据启动证据识别故障并试修。", None),
+    ("grub", "GRUB 内核路径错误", "检查内核路径，并核对安装的内核和 initrd。", "grub.cfg.diff"),
+    ("fstab", "fstab 必需挂载缺失", "核对失败的挂载项和测试盘上的文件系统 UUID。", "fstab.diff"),
+    ("initramfs", "initramfs 找不到根分区", "核对内核启动参数和 GPT 根分区标识。", "grub.cfg.diff"),
 )
+OFFLINE, QWEN, DEEPSEEK = range(3)
 STAGES = ("复现故障", "应用试修", "二次启动", "复核基础镜像")
 CSS = b"""
 .workbench { padding: 24px; }
@@ -98,6 +100,17 @@ class Workbench(Adw.ApplicationWindow):
         choices.append(self.description)
         self.image_label = label("", "dim-label", "caption")
         choices.append(self.image_label)
+        inference = Gtk.Box(spacing=12)
+        choices.append(inference)
+        inference.append(label("诊断方式"))
+        self.provider = Gtk.DropDown.new_from_strings(["内置规则（离线）", "本地 Qwen3", "DeepSeek 云端"])
+        if (fixture_dir / "agent-model/model.gguf").is_file() or os.environ.get("AIPE_AGENT_BASE_URL"):
+            self.provider.set_selected(QWEN)
+        self.provider.connect("notify::selected", self.change_case)
+        inference.append(self.provider)
+        self.api_key = Gtk.PasswordEntry(placeholder_text="DeepSeek API Key", hexpand=True)
+        self.api_key.connect("changed", self.update_case)
+        inference.append(self.api_key)
 
         stages = Gtk.Box(spacing=10, homogeneous=True)
         page.append(stages)
@@ -125,7 +138,7 @@ class Workbench(Adw.ApplicationWindow):
         output_header.append(self.status)
         logs, self.log_view = text_panel("")
         diff, self.diff_view = text_panel("完成试修后在这里查看配置差异。")
-        audit, self.audit_view = text_panel("运行此用例后查看模型工具调用和工具结果。")
+        audit, self.audit_view = text_panel("运行此用例后查看诊断证据和试修方案。")
         self.stack.add_titled(logs, "log", "运行记录")
         self.stack.add_titled(diff, "diff", "修复差异")
         self.stack.add_titled(audit, "agent", "Agent 记录")
@@ -139,14 +152,22 @@ class Workbench(Adw.ApplicationWindow):
     def fixture(self, case):
         return self.sources.get(case, self.fixture_dir / f"{case}-fixture.qcow2")
 
-    def update_case(self):
+    def update_case(self, *_args):
         case, _, description, _ = self.selected_case()
         source = self.fixture(case)
+        provider = self.provider.get_selected()
+        cloud = provider == DEEPSEEK
+        self.api_key.set_visible(cloud)
+        self.start.set_label("开始诊断与试修" if provider == OFFLINE else "运行 Agent 验证")
+        self.stack.get_page(self.stack.get_child_by_name("agent")).set_title(
+            "诊断记录" if provider == OFFLINE else "Agent 记录"
+        )
         self.description.set_label(description)
         self.image_label.set_label(
             f"测试镜像 · {source.name}" if source.is_file() else "请选择该用例对应的 qcow2 测试镜像。"
         )
-        self.start.set_sensitive(source.is_file() and not self.running)
+        has_provider = not cloud or bool(self.api_key.get_text().strip())
+        self.start.set_sensitive(source.is_file() and has_provider and not self.running)
 
     def reset_output(self):
         self.results.set_sensitive(False)
@@ -154,7 +175,7 @@ class Workbench(Adw.ApplicationWindow):
         self.stack.set_visible_child_name("log")
         self.log_view.get_buffer().set_text("")
         self.diff_view.get_buffer().set_text("完成试修后在这里查看配置差异。")
-        self.audit_view.get_buffer().set_text("运行此用例后查看模型工具调用和工具结果。")
+        self.audit_view.get_buffer().set_text("运行此用例后查看诊断证据和试修方案。")
         for stage in self.stages:
             stage.set_label("待运行")
 
@@ -188,17 +209,32 @@ class Workbench(Adw.ApplicationWindow):
         source = self.fixture(case)
         if self.running or not source.is_file():
             return
+        environment = os.environ.copy()
+        provider = self.provider.get_selected()
+        if provider == DEEPSEEK:
+            key = self.api_key.get_text().strip()
+            if not key:
+                return
+            environment.update(
+                AIPE_AGENT_BASE_URL="https://api.deepseek.com",
+                AIPE_AGENT_MODEL="deepseek-flash",
+                AIPE_AGENT_API_KEY=key,
+            )
         self.running = True
         self.cases.set_sensitive(False)
+        self.provider.set_sensitive(False)
+        self.api_key.set_sensitive(False)
         self.choose.set_sensitive(False)
         self.start.set_sensitive(False)
         self.reset_output()
         self.status.set_label("正在准备测试镜像")
         self.diff_view.get_buffer().set_text("正在等待试修差异。")
-        self.audit_view.get_buffer().set_text("正在等待 Agent 调用记录。")
-        threading.Thread(target=self.run_case, args=(case, source, diff_name), daemon=True).start()
+        self.audit_view.get_buffer().set_text("正在等待诊断记录。")
+        threading.Thread(
+            target=self.run_case, args=(case, source, diff_name, environment, provider != OFFLINE), daemon=True,
+        ).start()
 
-    def run_case(self, case, source, diff_name):
+    def run_case(self, case, source, diff_name, environment, use_agent):
         result = None
         passed = False
         changes = ""
@@ -214,10 +250,13 @@ class Workbench(Adw.ApplicationWindow):
             engine = [installed] if installed else [
                 sys.executable, str(Path(__file__).resolve().parents[1] / "qemu-sandbox/linux_mvp.py"),
             ]
-            command = [*engine, "--case", case, "--agent", str(image), str(result / "run")]
+            command = [*engine, "--case", case]
+            if use_agent:
+                command.append("--agent")
+            command.extend((str(image), str(result / "run")))
             with (result / "workbench.log").open("w") as log, subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace",
+                text=True, encoding="utf-8", errors="replace", env=environment,
             ) as worker:
                 seen_pass = False
                 seen_tools = False
@@ -228,11 +267,12 @@ class Workbench(Adw.ApplicationWindow):
                     seen_tools |= line.strip() == "AIPE_AGENT_TOOLS_COMPLETE"
                     seen_boot |= line.strip() == "AIPE_AGENT_BOOT_VERIFIED"
                     GLib.idle_add(self.append_output, line)
-                passed = worker.wait() == 0 and seen_pass and seen_tools and seen_boot
-            diff = result / "run" / diff_name
-            if diff.is_file():
+                passed = worker.wait() == 0 and seen_pass and (not use_agent or (seen_tools and seen_boot))
+            run = result / "run"
+            diff = run / diff_name if diff_name else next(run.glob("*.diff"), None)
+            if diff and diff.is_file():
                 changes = diff.read_text(errors="replace")
-            trace = result / "run/agent.jsonl"
+            trace = run / ("agent.jsonl" if use_agent else "inspection.json")
             if trace.is_file():
                 audit = trace.read_text(errors="replace")
         except OSError as error:
@@ -270,6 +310,8 @@ class Workbench(Adw.ApplicationWindow):
         self.running = False
         self.result = result
         self.cases.set_sensitive(True)
+        self.provider.set_sensitive(True)
+        self.api_key.set_sensitive(True)
         self.choose.set_sensitive(True)
         self.results.set_sensitive(result is not None)
         self.update_case()
@@ -281,7 +323,7 @@ class Workbench(Adw.ApplicationWindow):
                 if stage.get_label() == "运行中":
                     stage.set_label("失败")
         self.diff_view.get_buffer().set_text(changes or "本次运行没有生成配置差异。")
-        self.audit_view.get_buffer().set_text(audit or "本次运行没有记录模型工具调用。")
+        self.audit_view.get_buffer().set_text(audit or "本次运行未生成诊断记录。")
         return GLib.SOURCE_REMOVE
 
     def open_results(self, _button):

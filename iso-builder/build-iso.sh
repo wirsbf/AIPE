@@ -13,8 +13,9 @@ output=$(CDPATH= cd -- "$output" && pwd)
 temp_iso=$(mktemp "$output/.aipe-live.XXXXXX.iso")
 trap 'rm -f -- "$temp_iso"' EXIT
 
-docker build -q --build-arg "BUILDER_BASE=${AIPE_BUILDER_BASE:-debian:trixie-slim}" \
-    -t aipe-live-builder:trixie "$repo/iso-builder"
+builder="aipe-live-builder:trixie-$desktop"
+docker build -q --target "$desktop" \
+    --build-arg "BUILDER_BASE=${AIPE_BUILDER_BASE:-debian:trixie-slim}" -t "$builder" "$repo/iso-builder"
 set --
 if [ -n "${AIPE_BUILD_CACHE:-}" ]; then
     set -- --mount "type=volume,src=$AIPE_BUILD_CACHE,dst=/work/cache"
@@ -27,7 +28,7 @@ docker run --rm --privileged "$@" \
     --mount "type=bind,src=$repo,dst=/src,readonly" \
     --mount "type=bind,src=$temp_iso,dst=/output.iso" \
     --env "AIPE_DESKTOP=$desktop" \
-    --workdir /work aipe-live-builder:trixie sh -ec '
+    --workdir /work "$builder" sh -ec '
         cp -a /src/iso-builder/auto /src/iso-builder/config .
         find config -name .gitkeep -type f -delete
         find config -mindepth 1 -depth -type d -empty -delete
@@ -43,10 +44,31 @@ docker run --rm --privileged "$@" \
             cp "$gnome/desktop.list.chroot" config/package-lists/
             install -D -m 755 "$gnome/0300-desktop-settings.hook.chroot" config/hooks/live/0300-desktop-settings.hook.chroot
             install -D -m 755 /src/desktop/aipe-workbench.py "$root/usr/local/bin/aipe-workbench"
+            mkdir -p "$root/opt/aipe"
+            cp -a /opt/aipe/deepseek-harness "$root/opt/aipe/"
+            harness=/src/iso-builder/deepseek-harness
+            install -m 644 "$harness/aipe-profile.json" "$root/opt/aipe/deepseek-harness/aipe-profile.json"
+            mkdir -p "$root/opt/aipe/deepseek-harness/node_modules/@aipe"
+            cp -a "$harness/repair-bundle" "$root/opt/aipe/deepseek-harness/node_modules/@aipe/dsh-repair"
+            cp -a "$harness/repair-tool" "$root/opt/aipe/deepseek-harness/node_modules/@aipe/dsh-repair-tool"
+            install -D -m 755 "$gnome/dsh" "$root/usr/local/bin/dsh"
+            install -D -m 644 "$gnome/deepseek-harness.desktop" "$root/usr/share/applications/deepseek-harness.desktop"
             install -D -m 644 "$gnome/aipe-workbench.desktop" "$root/usr/share/applications/io.github.wirsbf.AIPE.desktop"
             install -D -m 644 "$gnome/aipe-workbench.desktop" "$root/etc/xdg/autostart/io.github.wirsbf.AIPE.desktop"
+            install -D -m 644 "$gnome/aipe-workbench.svg" "$root/usr/share/icons/hicolor/scalable/apps/aipe-workbench.svg"
             install -D -m 644 "$gnome/monitors.xml" "$root/etc/xdg/monitors.xml"
             install -D -m 644 "$gnome/20-aipe-gnome.conf" "$root/etc/live/config.conf.d/20-aipe-gnome.conf"
+            install -D -m 644 "$gnome/99-aipe-readonly.rules" "$root/etc/udev/rules.d/99-aipe-readonly.rules"
+            install -D -m 644 "$gnome/mount_options.conf" "$root/etc/udisks2/mount_options.conf"
+            install -D -m 644 "$gnome/10-aipe-dock" "$root/etc/dconf/db/local.d/10-aipe-dock"
+            install -D -m 644 "$gnome/10-aipe-mounts" "$root/etc/dconf/db/local.d/10-aipe-mounts"
+            install -D -m 644 "$gnome/30-aipe-favorites" "$root/etc/dconf/db/local.d/30-aipe-favorites"
+            install -D -m 644 "$gnome/30-aipe-input" "$root/etc/dconf/db/local.d/30-aipe-input"
+            for rime_config in "$gnome"/rime/*.custom.yaml; do
+                install -D -m 644 "$rime_config" "$root/etc/skel/.config/ibus/rime/${rime_config##*/}"
+            done
+            install -D -m 644 "$gnome/30-aipe-wallpaper" "$root/etc/dconf/db/local.d/30-aipe-wallpaper"
+            install -D -m 644 "$gnome/aipe-wallpaper.png" "$root/usr/share/backgrounds/aipe/aipe-wallpaper.png"
             install -D -m 644 "$gnome/aipe-fixtures.service" "$root/etc/systemd/system/aipe-fixtures.service"
             install -D -m 644 "$gnome/aipe-inference.service" "$root/etc/systemd/system/aipe-inference.service"
             mkdir -p "$root/etc/systemd/system/graphical.target.wants"
@@ -54,11 +76,22 @@ docker run --rm --privileged "$@" \
             ln -s ../aipe-inference.service "$root/etc/systemd/system/graphical.target.wants/"
             if [ -d /desktop-profile ]; then
                 cp -a /desktop-profile/. "$root/"
+                if [ -f "$root/usr/share/icons/AIPE-Live/index.theme" ]; then
+                    sed -i "s/^Icon=.*/Icon=deepseek-harness/" "$root/usr/share/applications/deepseek-harness.desktop"
+                elif [ -f "$root/usr/share/icons/hicolor/scalable/apps/deepseek-harness-desktop-rounded.svg" ]; then
+                    sed -i "s/^Icon=.*/Icon=deepseek-harness-desktop-rounded/" \
+                        "$root/usr/share/applications/deepseek-harness.desktop"
+                fi
+            fi
+            if [ ! -f "$root/etc/dconf/profile/user" ]; then
+                mkdir -p "$root/etc/dconf/profile"
+                printf "%s\n" user-db:user system-db:local > "$root/etc/dconf/profile/user"
             fi
         fi
         chmod +x auto/config
         if [ "$AIPE_DESKTOP" = gnome ]; then
-            lb config --chroot-squashfs-compression-type zstd --chroot-squashfs-compression-level 7
+            lb config --archive-areas "main non-free-firmware" \
+                --chroot-squashfs-compression-type zstd --chroot-squashfs-compression-level 7
         else
             lb config
         fi

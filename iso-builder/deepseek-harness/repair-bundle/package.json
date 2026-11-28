@@ -1,0 +1,9 @@
+{
+  "name": "@aipe/dsh-repair",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": { "@aipe/dsh-repair-tool": "1.0.0" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" }
+  }
+}

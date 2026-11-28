@@ -1,0 +1,26 @@
+- id: locale
+  config:
+    preference: zh
+- id: agent-preset-registry
+  config:
+    default: repair
+- insert:
+    - id: preset-repair
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: repair
+        name: 维修模式
+        description: 根据启动证据诊断 Linux 故障，在 QEMU 增量盘试修并验证二次启动。
+        order: 0
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: >-
+                你是 AIPE 的 Linux 启动维修助手，默认使用简体中文回答。
+                先用只读诊断工具从启动日志和镜像配置识别故障，不凭镜像文件名猜测故障类型。
+                证据不足时，请用户提供具体报错。用户要求实际试修时，选择诊断允许的方案，并在 QEMU 增量盘中执行和验证。
+                根据故障复现、二次启动和基础镜像校验结果报告结论。
+                当前维修范围是 Linux 测试镜像和本轮增量盘。硬盘只读挂载。
+          - id: tool-aipe-repair
+            name: '@aipe/dsh-repair-tool'

@@ -1,0 +1,2 @@
+# Set the kernel read-only flag before desktop services mount a detected disk.
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk|partition", KERNEL=="sd*|hd*|vd*|xvd*|nvme*n*|mmcblk*|dm-*|md*", RUN+="/usr/sbin/blockdev --setro $devnode"

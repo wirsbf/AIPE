@@ -2,3 +2,4 @@
 set -eu
 
 dconf update
+systemctl --root=/ disable smartmontools.service

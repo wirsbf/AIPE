@@ -1,0 +1,4 @@
+[org/gnome/desktop/background]
+picture-uri='file:///usr/share/backgrounds/aipe/aipe-wallpaper.png'
+picture-uri-dark='file:///usr/share/backgrounds/aipe/aipe-wallpaper.png'
+picture-options='zoom'

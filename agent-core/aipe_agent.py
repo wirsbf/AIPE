@@ -24,10 +24,11 @@ def function_tool(name, description, **fields):
 
 CASES = {
     "fstab": (
-        "The required fstab mount failed. Repair only when the entry matches the boot error and its UUID has no matching filesystem.",
+        "The required fstab mount failed. Repair only when the entry matches the boot error and uuid_present is false. "
+        "The reason must explain that the referenced UUID is missing.",
         function_tool("inspect_fstab_mount", "Read the failed fstab entry and check its UUID against the attached filesystems."),
         function_tool(
-            "disable_fstab_mount_in_overlay", "Comment out the inspected missing mount entry in the disposable QEMU overlay.",
+            "repair_fstab_mount_in_overlay", "Apply the verified fstab strategy to the inspected entry in the disposable QEMU overlay.",
             mount_point="The exact inspected mount_point, not the filesystem UUID",
             reason="What the UUID lookup found and why the mount failed",
         ),
@@ -54,19 +55,21 @@ CASES = {
 
 
 def complete(endpoint, model, key, messages, tools):
-    headers = {"Content-Type": "application/json"}
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    body = json.dumps({
+    body = {
         "model": model,
         "messages": messages,
         "tools": tools,
         "tool_choice": "required",
-        "parallel_tool_calls": False,
         "temperature": 0,
         "max_tokens": 256,
-    }).encode()
-    query = request.Request(endpoint, body, headers)
+    }
+    if parse.urlsplit(endpoint).hostname == "api.deepseek.com":
+        body["thinking"] = {"type": "disabled"}
+    else:
+        body["parallel_tool_calls"] = False
+    query = request.Request(endpoint, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    if key:
+        query.add_unredirected_header("Authorization", f"Bearer {key}")
     try:
         with request.urlopen(query, timeout=90) as response:
             return json.load(response)["choices"][0]["message"]
@@ -150,7 +153,7 @@ def run_agent(case, inspect, repair, evidence, audit_path):
                     or not isinstance(reason, str) or not reason.strip() or len(reason) > 500
                 ):
                     raise ValueError(f"The Agent must supply the inspected {target_field} and a short reason")
-                print(f"[Agent] {' '.join(reason.split())}", flush=True)
+                print(f"[Agent] Requested {repair_name} for inspected {target_field}", flush=True)
                 result = repair(report, arguments[target_field])
                 print("[Agent] Configuration patched in the disposable overlay", flush=True)
             record("tool_result", name=name, result=result, id=call_id)

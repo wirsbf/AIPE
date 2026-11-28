@@ -3,6 +3,6 @@ Type=Application
 Name=AIPE 启动修复
 Comment=在 QEMU 沙盒中验证 Linux 启动修复
 Exec=aipe-workbench
-Icon=utilities-terminal
+Icon=aipe-workbench
 Categories=System;
 Terminal=false
