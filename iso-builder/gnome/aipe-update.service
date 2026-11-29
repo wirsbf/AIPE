@@ -1,0 +1,7 @@
+[Unit]
+Description=Check for a new AIPE Live release
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/aipe-update --scheduled
+TimeoutStartSec=2h

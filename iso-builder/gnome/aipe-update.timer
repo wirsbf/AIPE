@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for AIPE updates during the desktop session
+
+[Timer]
+OnStartupSec=90s
+OnUnitInactiveSec=2h
+
+[Install]
+WantedBy=timers.target

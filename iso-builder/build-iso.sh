@@ -7,6 +7,21 @@ case "$desktop" in
     console|gnome) ;;
     *) printf 'Unknown desktop profile: %s\n' "$desktop" >&2; exit 2 ;;
 esac
+valid_version() {
+    case "$1" in
+        *[!0-9.]*) return 1 ;;
+    esac
+    printf "%s" "$1" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+}
+version=${AIPE_VERSION:-}
+if [ -z "$version" ]; then
+    tag=$(git -C "$repo" describe --tags --exact-match --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || :)
+    version=${tag#v}
+    valid_version "$version" || version=0.0.0
+elif ! valid_version "$version"; then
+    printf 'Invalid AIPE_VERSION: %s\n' "$version" >&2
+    exit 2
+fi
 output=${1:-"$repo/build"}
 mkdir -p -- "$output"
 output=$(CDPATH= cd -- "$output" && pwd)
@@ -28,6 +43,7 @@ docker run --rm --privileged "$@" \
     --mount "type=bind,src=$repo,dst=/src,readonly" \
     --mount "type=bind,src=$temp_iso,dst=/output.iso" \
     --env "AIPE_DESKTOP=$desktop" \
+    --env "AIPE_VERSION=$version" \
     --workdir /work "$builder" sh -ec '
         cp -a /src/iso-builder/auto /src/iso-builder/config .
         find config -name .gitkeep -type f -delete
@@ -39,6 +55,13 @@ docker run --rm --privileged "$@" \
             cp "$gnome/desktop.list.chroot" config/package-lists/
             install -D -m 755 "$gnome/0300-desktop-settings.hook.chroot" config/hooks/live/0300-desktop-settings.hook.chroot
             install -D -m 755 "$gnome/aipe-install" "$root/usr/local/lib/aipe/aipe-install"
+            install -D -m 755 "$gnome/aipe-update" "$root/usr/local/bin/aipe-update"
+            install -D -m 644 "$gnome/aipe-update.desktop" "$root/usr/share/applications/aipe-update.desktop"
+            install -D -m 644 "$gnome/aipe-update.service" "$root/etc/systemd/user/aipe-update.service"
+            install -D -m 644 "$gnome/aipe-update.timer" "$root/etc/systemd/user/aipe-update.timer"
+            mkdir -p "$root/etc/systemd/user/timers.target.wants" "$root/usr/local/share/aipe"
+            ln -s ../aipe-update.timer "$root/etc/systemd/user/timers.target.wants/aipe-update.timer"
+            printf "%s\n" "$AIPE_VERSION" > "$root/usr/local/share/aipe/version"
             mkdir -p "$root/opt/aipe"
             cp -a /opt/aipe/deepseek-harness "$root/opt/aipe/"
             harness=/src/iso-builder/deepseek-harness

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=AIPE 更新
+Exec=/usr/local/bin/aipe-update
+Icon=system-software-update
+Terminal=false
+Categories=System;

@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Check and download AIPE's own GNOME Live release."""
+
+import fcntl
+import hashlib
+from http.client import HTTPException
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from threading import Thread
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+API = 'https://api.github.com/repos/wirsbf/AIPE'
+ASSET = 'aipe-live-amd64.iso'
+VERSION_FILE = Path('/usr/local/share/aipe/version')
+CONFIG = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'aipe/update.json'
+STATE = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'aipe/update'
+VERSION_PATTERN = r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+
+
+class GitHubRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        url = urlsplit(newurl)
+        if url.scheme != 'https' or url.netloc not in (
+            'api.github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com',
+        ):
+            raise RuntimeError('GitHub 返回了无法验证的下载地址。')
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def github_open(path, token, *, asset=False):
+    accept = 'application/octet-stream' if asset else 'application/vnd.github+json'
+    request = Request(API + path, headers={
+        'Accept': accept, 'User-Agent': 'AIPE-Updater', 'X-GitHub-Api-Version': '2022-11-28',
+    })
+    if token:
+        if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_]+', token):
+            raise ValueError('GitHub 令牌格式无效。')
+        request.add_unredirected_header('Authorization', f'Bearer {token}')
+    return build_opener(GitHubRedirect()).open(request, timeout=30)
+
+
+def github_json(path, token):
+    with github_open(path, token) as response:
+        payload = response.read(1_048_577)
+    if len(payload) > 1_048_576:
+        raise RuntimeError('GitHub 返回的发布信息过大。')
+    return json.loads(payload)
+
+
+def release_error(error):
+    code = error.code
+    error.close()
+    if code in (401, 403, 404):
+        return RuntimeError(f'GitHub 返回 HTTP {code}。请检查令牌是否可以读取 AIPE 仓库的内容。')
+    return RuntimeError(f'GitHub 返回 HTTP {code}。')
+
+
+def version(value):
+    match = re.fullmatch(VERSION_PATTERN, value)
+    if not match:
+        raise ValueError('AIPE 版本应为三段数字，例如 0.1.0。')
+    return tuple(int(number) for number in match.groups())
+
+
+def new_release(current, token):
+    try:
+        metadata = github_json('/releases/latest', token)
+    except HTTPError as error:
+        if error.code != 404:
+            raise release_error(error) from None
+        error.close()
+        try:
+            github_json('/releases?per_page=1', token)
+        except HTTPError as denied:
+            raise release_error(denied) from None
+        return None
+
+    if not isinstance(metadata, dict):
+        raise RuntimeError('GitHub 没有返回有效的 AIPE 发布信息。')
+    tag = metadata.get('tag_name', '')
+    if (not isinstance(tag, str) or not tag.startswith('v') or metadata.get('draft')
+            or metadata.get('prerelease')):
+        raise RuntimeError('GitHub 没有返回有效的 AIPE 稳定版标签。')
+    if version(tag[1:]) <= version(current):
+        return False
+    for asset in metadata.get('assets', []):
+        if asset.get('name') == ASSET:
+            checksum = asset.get('digest') or ''
+            size, asset_id = asset.get('size'), asset.get('id')
+            if (not re.fullmatch(r'sha256:[0-9a-f]{64}', checksum) or type(size) is not int or size <= 0
+                    or type(asset_id) is not int or asset_id <= 0):
+                raise RuntimeError('新版 ISO 缺少有效的大小或 SHA-256 校验值。')
+            return tag, asset_id, size, checksum.removeprefix('sha256:')
+    raise RuntimeError('此稳定版没有发布 AIPE GNOME ISO。')
+
+
+def read_config():
+    try:
+        return json.loads(CONFIG.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+
+
+def save_config(config):
+    CONFIG.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=CONFIG.parent, delete=False) as temp:
+        staged = Path(temp.name)
+        try:
+            json.dump(config, temp)
+            temp.close()
+            staged.replace(CONFIG)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def fetch_iso(release, folder, token):
+    tag, asset_id, size, expected = release
+    destination = folder / f'aipe-live-amd64-{tag}.iso'
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with (STATE / 'download.lock').open('wb') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError('另一个 AIPE 下载正在进行。') from None
+        if destination.is_symlink():
+            raise RuntimeError(f'同名路径已存在，请选择其他目录。\n{destination}')
+        if destination.exists():
+            if destination.is_file() and destination.stat().st_size == size:
+                with destination.open('rb') as existing:
+                    if hashlib.file_digest(existing, 'sha256').hexdigest() == expected:
+                        return destination
+            raise RuntimeError(f'同名文件已存在且校验不匹配，请选择其他目录。\n{destination}')
+        if shutil.disk_usage(folder).free < size:
+            raise RuntimeError('所选目录没有足够空间保存新版 ISO。')
+        with tempfile.NamedTemporaryFile(prefix='.aipe-update-', suffix='.part', dir=folder, delete=False) as temp:
+            staged = Path(temp.name)
+            try:
+                digest = hashlib.sha256()
+                written = 0
+                with github_open(f'/releases/assets/{asset_id}', token, asset=True) as response:
+                    while chunk := response.read(1024 * 1024):
+                        written += len(chunk)
+                        if written > size:
+                            raise RuntimeError('下载大小超过发布记录，已丢弃临时文件。')
+                        digest.update(chunk)
+                        temp.write(chunk)
+                if written != size or digest.hexdigest() != expected:
+                    raise RuntimeError('新版 ISO 校验失败，已丢弃临时文件。')
+                temp.flush()
+                os.fsync(temp.fileno())
+                temp.close()
+                subprocess.run(['mv', '-T', '--no-clobber', '--', staged, destination], check=True)
+                if staged.exists():
+                    raise RuntimeError(f'同名文件已出现，请选择其他目录。\n{destination}')
+                return destination
+            except HTTPError as error:
+                raise release_error(error) from None
+            finally:
+                staged.unlink(missing_ok=True)
+
+
+def check(config, progress):
+    current = VERSION_FILE.read_text(encoding='utf-8').strip()
+    token = config.get('token')
+    release = new_release(current, token)
+    if release is None:
+        return None, 'GitHub 上还没有可下载的稳定版。'
+    if release is False:
+        return None, '当前已是最新稳定版。'
+    tag = release[0]
+    if not config.get('directory'):
+        return f'{tag}:available', f'发现新版 {tag}。选择一个目录后即可自动下载。'
+    progress(f'正在下载并校验 {tag}…')
+    path = fetch_iso(release, Path(config['directory']), token)
+    return f'{tag}:downloaded:{path}', f'新版 {tag} 已通过 SHA-256 校验。\n{path}'
+
+
+def scheduled():
+    key, message = check(read_config(), lambda _: None)
+    if key is None:
+        return
+    notice = STATE / 'last-notice'
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if notice.exists() and notice.read_text(encoding='utf-8') == key:
+        return
+    subprocess.run(['notify-send', '--app-name=AIPE 更新', 'AIPE 更新', message], check=True, timeout=10)
+    notice.write_text(key, encoding='utf-8')
+
+
+def display_error(error):
+    if isinstance(error, (HTTPException, URLError, TimeoutError)):
+        return '无法连接 GitHub。联网后再检查更新。'
+    return str(error)
+
+
+def desktop():
+    import gi
+
+    gi.require_version('Gtk', '4.0')
+    from gi.repository import GLib, Gtk
+
+    app = Gtk.Application(application_id='io.github.wirsbf.AipeUpdate')
+
+    def activate(application):
+        if application.get_active_window():
+            application.get_active_window().present()
+            return
+        config = read_config()
+        window = Gtk.ApplicationWindow(application=application, title='AIPE 更新', default_width=500)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        content.set_margin_top(20)
+        content.set_margin_bottom(20)
+        content.set_margin_start(20)
+        content.set_margin_end(20)
+        window.set_child(content)
+
+        current = VERSION_FILE.read_text(encoding='utf-8').strip()
+        content.append(Gtk.Label(label=f'当前版本 v{current}', xalign=0))
+        token_row = Gtk.Box(spacing=8)
+        token_entry = Gtk.PasswordEntry(hexpand=True)
+        save_token = Gtk.Button(label='保存令牌')
+        clear_token = Gtk.Button(label='清除令牌')
+        token_row.append(token_entry)
+        token_row.append(save_token)
+        token_row.append(clear_token)
+        content.append(token_row)
+
+        folder_label = Gtk.Label(xalign=0, wrap=True, selectable=True)
+        content.append(folder_label)
+        actions = Gtk.Box(spacing=8)
+        choose_folder = Gtk.Button(label='选择下载目录…')
+        clear_folder = Gtk.Button(label='关闭自动下载')
+        check_now = Gtk.Button(label='立即检查')
+        check_now.add_css_class('suggested-action')
+        for button in (choose_folder, clear_folder, check_now):
+            actions.append(button)
+        content.append(actions)
+        status = Gtk.Label(xalign=0, wrap=True, selectable=True)
+        content.append(status)
+
+        def refresh():
+            placeholder = 'GitHub 令牌已保存' if config.get('token') else 'GitHub 只读令牌'
+            token_entry.set_property('placeholder-text', placeholder)
+            folder_label.set_label(config.get('directory') or '自动下载目录未设置')
+            clear_token.set_sensitive(bool(config.get('token')))
+            clear_folder.set_sensitive(bool(config.get('directory')))
+
+        def start_check(_button=None):
+            window.set_sensitive(False)
+            status.set_label('正在检查 GitHub 稳定版…')
+            snapshot = config.copy()
+            application.hold()
+
+            def finish(message):
+                window.set_sensitive(True)
+                status.set_label(message)
+                application.release()
+
+            def work():
+                try:
+                    _, message = check(snapshot, lambda text: GLib.idle_add(status.set_label, text))
+                except (HTTPException, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                    message = display_error(error)
+                GLib.idle_add(finish, message)
+
+            Thread(target=work, daemon=True).start()
+
+        def change(key, value=None):
+            updated = config.copy()
+            if value is None:
+                updated.pop(key, None)
+            else:
+                updated[key] = value
+            try:
+                save_config(updated)
+            except OSError as error:
+                status.set_label(display_error(error))
+                return False
+            config.clear()
+            config.update(updated)
+            refresh()
+            return True
+
+        def store_token(_button):
+            token = token_entry.get_text().strip()
+            if token and not re.fullmatch(r'[A-Za-z0-9_]+', token):
+                status.set_label('GitHub 令牌格式无效。')
+                return
+            if token and change('token', token):
+                token_entry.set_text('')
+                start_check()
+
+        def select_folder(_button):
+            chooser = Gtk.FileChooserNative(title='选择新版 ISO 的保存目录', transient_for=window,
+                                            action=Gtk.FileChooserAction.SELECT_FOLDER)
+
+            def selected(dialog, response):
+                if response == Gtk.ResponseType.ACCEPT:
+                    path = dialog.get_file().get_path()
+                    if path and change('directory', path):
+                        start_check()
+                dialog.destroy()
+
+            chooser.connect('response', selected)
+            chooser.show()
+
+        save_token.connect('clicked', store_token)
+        clear_token.connect('clicked', lambda _: change('token'))
+        choose_folder.connect('clicked', select_folder)
+        clear_folder.connect('clicked', lambda _: change('directory'))
+        check_now.connect('clicked', start_check)
+        refresh()
+        window.present()
+
+    app.connect('activate', activate)
+    return app.run([])
+
+
+def interrupted(_signum, _frame):
+    raise InterruptedError('更新检查已停止。')
+
+
+def main():
+    if sys.argv[1:] != ['--scheduled']:
+        return desktop()
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        scheduled()
+    except (HTTPException, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        print(display_error(error), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

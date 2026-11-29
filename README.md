@@ -83,6 +83,18 @@ GNOME Live 启动后关闭桌面自动挂载，并对常见本地块设备启用
 
 Dock 中的「磁盘」可查看设备和分区。应用菜单提供 GParted 和系统监视器。终端包含 Clonezilla（`ocs-sr`，配套 Partclone）、GNU ddrescue、`smartctl`、TestDisk、PhotoRec，以及 ext、FAT、exFAT、Btrfs 和 XFS 的检查工具。磁盘默认只读。
 
+### AIPE 自动更新
+
+GNOME 登录后会检查 AIPE 的稳定版。在应用菜单打开「AIPE 更新」，可以立即检查，或选择一个可写目录自动下载。私有仓库需要有权访问 `wirsbf/AIPE` 且具备 `Contents: Read` 权限的 GitHub 令牌，在应用中单独保存。令牌和下载目录保存在当前用户的本地配置里，普通 Live 会话重启后需要重新设置。
+
+更新器验证下载大小和 GitHub 发布记录中的 SHA-256，通过校验后才生成带版本号的 ISO。使用下载的新 ISO 启动，即可进入新版 AIPE。
+
+发布时构建带对应版本号的 GNOME ISO，并在 GitHub 以 `v0.1.0` 这样的标签发布稳定版。发布附件名为 `aipe-live-amd64.iso`，附件需要有 GitHub 提供的 SHA-256 摘要。未打版本标签的开发构建默认使用 `0.0.0`，也可显式指定版本。
+
+```sh
+AIPE_VERSION=0.1.0 AIPE_DESKTOP=gnome ./iso-builder/build-iso.sh build/release-v0.1.0
+```
+
 ### 让 Agent 无人值守安装系统
 
 在 DeepSeek Harness「维修模式」中描述安装任务，提供 ISO、输出目录和密码文件路径。

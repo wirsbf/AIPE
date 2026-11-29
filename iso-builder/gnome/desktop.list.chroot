@@ -1,5 +1,6 @@
 7zip
 btrfs-progs
+ca-certificates
 chromium
 chromium-sandbox
 clonezilla
@@ -37,6 +38,7 @@ ibus-rime
 iw
 libgl1-mesa-dri
 libgomp1
+libnotify-bin
 mtools
 nautilus
 network-manager
