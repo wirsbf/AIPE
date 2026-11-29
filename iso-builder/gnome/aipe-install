@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Install Debian 13 or Windows 11 unattended in a new QEMU disk image."""
+
+import argparse
+import gzip
+from getpass import getpass
+import json
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+
+
+UNATTEND = 'urn:schemas-microsoft-com:unattend'
+WCM = 'http://schemas.microsoft.com/WMIConfig/2002/State'
+INSTALL_COMPLETE = 'AIPE_DEBIAN_INSTALL_COMPLETE'
+
+
+def command(*args, **options):
+    return subprocess.run([str(value) for value in args], check=True, **options)
+
+
+def debian_answers(username, password):
+    encrypted = command('openssl', 'passwd', '-6', '-stdin', input=password + '\n',
+                        capture_output=True, text=True).stdout.strip()
+    return f'''d-i debian-installer/locale string en_US.UTF-8
+ d-i keyboard-configuration/xkb-keymap select us
+ d-i netcfg/choose_interface select auto
+ d-i netcfg/get_hostname string aipe-debian
+ d-i netcfg/get_domain string local
+ d-i mirror/country string manual
+ d-i mirror/http/hostname string deb.debian.org
+ d-i mirror/http/directory string /debian
+ d-i mirror/http/proxy string
+ d-i clock-setup/utc boolean true
+ d-i clock-setup/ntp boolean true
+ d-i time/zone string Etc/UTC
+ d-i passwd/root-login boolean false
+ d-i passwd/user-fullname string AIPE User
+ d-i passwd/username string {username}
+ d-i passwd/user-password-crypted password {encrypted}
+ d-i partman-auto/disk string /dev/sda
+ d-i partman-auto/method string regular
+ d-i partman-auto/choose_recipe select atomic
+ d-i partman-partitioning/default_label string gpt
+ d-i partman-partitioning/confirm_write_new_label boolean true
+ d-i partman/choose_partition select finish
+ d-i partman/confirm boolean true
+ d-i partman/confirm_nooverwrite boolean true
+ d-i apt-setup/cdrom/set-first boolean false
+ d-i apt-setup/use_mirror boolean true
+ tasksel tasksel/first multiselect standard
+ popularity-contest popularity-contest/participate boolean false
+ d-i grub-installer/only_debian boolean true
+ d-i grub-installer/bootdev string /dev/sda
+ d-i grub-installer/force-efi-extra-removable boolean true
+ d-i preseed/late_command string echo {INSTALL_COMPLETE} > /dev/ttyS0
+ d-i finish-install/reboot_in_progress note
+'''.replace('\n ', '\n')
+
+
+def prepare_debian(iso, scratch, username, password):
+    kernel = scratch / 'vmlinuz'
+    initrd = scratch / 'initrd.gz'
+    for media_path, destination in (('/install.amd/vmlinuz', kernel), ('/install.amd/initrd.gz', initrd)):
+        command('xorriso', '-osirrox', 'on', '-indev', iso, '-extract', media_path, destination)
+    (scratch / 'preseed.cfg').write_text(debian_answers(username, password))
+    archive = command('cpio', '--quiet', '-o', '-H', 'newc', input=b'preseed.cfg\n',
+                      cwd=scratch, capture_output=True).stdout
+    with initrd.open('ab') as stream:
+        stream.write(gzip.compress(archive))
+    return ['-kernel', kernel, '-initrd', initrd, '-append',
+            'auto=true priority=critical DEBIAN_FRONTEND=newt --- quiet', '-no-reboot']
+
+
+def xml_child(parent, tag, value=None, **attributes):
+    child = ET.SubElement(parent, f'{{{UNATTEND}}}{tag}', attributes)
+    child.text = value
+    return child
+
+
+def component(parent, name):
+    return xml_child(parent, 'component', name=name, processorArchitecture='amd64',
+                     publicKeyToken='31bf3856ad364e35', language='neutral', versionScope='nonSxS')
+
+
+def windows_answers(username, password, index, product_key):
+    ET.register_namespace('', UNATTEND)
+    ET.register_namespace('wcm', WCM)
+    root = ET.Element(f'{{{UNATTEND}}}unattend')
+    pe = xml_child(root, 'settings', **{'pass': 'windowsPE'})
+    international = component(pe, 'Microsoft-Windows-International-Core-WinPE')
+    setup_language = xml_child(international, 'SetupUILanguage')
+    xml_child(setup_language, 'UILanguage', 'en-US')
+    for key in ('InputLocale', 'SystemLocale', 'UILanguage', 'UserLocale'):
+        xml_child(international, key, 'en-US')
+    setup = component(pe, 'Microsoft-Windows-Setup')
+    disks = xml_child(setup, 'DiskConfiguration')
+    add = {f'{{{WCM}}}action': 'add'}
+    disk = xml_child(disks, 'Disk', **add)
+    xml_child(disk, 'DiskID', '0')
+    xml_child(disk, 'WillWipeDisk', 'true')
+    create = xml_child(disk, 'CreatePartitions')
+    for order, kind, size in (('1', 'EFI', '260'), ('2', 'MSR', '16'), ('3', 'Primary', None)):
+        part = xml_child(create, 'CreatePartition', **add)
+        xml_child(part, 'Order', order)
+        xml_child(part, 'Type', kind)
+        xml_child(part, 'Size' if size else 'Extend', size or 'true')
+    modify = xml_child(disk, 'ModifyPartitions')
+    for order, partition, format_name, label in (('1', '1', 'FAT32', 'System'), ('2', '3', 'NTFS', 'Windows')):
+        part = xml_child(modify, 'ModifyPartition', **add)
+        xml_child(part, 'Order', order)
+        xml_child(part, 'PartitionID', partition)
+        xml_child(part, 'Format', format_name)
+        xml_child(part, 'Label', label)
+    xml_child(disks, 'WillShowUI', 'Never')
+    os_image = xml_child(xml_child(setup, 'ImageInstall'), 'OSImage')
+    metadata = xml_child(xml_child(os_image, 'InstallFrom'), 'MetaData', **add)
+    xml_child(metadata, 'Key', '/IMAGE/INDEX')
+    xml_child(metadata, 'Value', str(index))
+    destination = xml_child(os_image, 'InstallTo')
+    xml_child(destination, 'DiskID', '0')
+    xml_child(destination, 'PartitionID', '3')
+    xml_child(os_image, 'WillShowUI', 'Never')
+    user_data = xml_child(setup, 'UserData')
+    xml_child(user_data, 'AcceptEula', 'true')
+    if product_key:
+        key = xml_child(user_data, 'ProductKey')
+        xml_child(key, 'Key', product_key)
+        xml_child(key, 'WillShowUI', 'Never')
+    oobe = xml_child(root, 'settings', **{'pass': 'oobeSystem'})
+    intl = component(oobe, 'Microsoft-Windows-International-Core')
+    for key in ('InputLocale', 'SystemLocale', 'UILanguage', 'UserLocale'):
+        xml_child(intl, key, 'en-US')
+    shell = component(oobe, 'Microsoft-Windows-Shell-Setup')
+    onboarding = xml_child(shell, 'OOBE')
+    for key in ('HideEULAPage', 'HideOnlineAccountScreens', 'HideWirelessSetupInOOBE'):
+        xml_child(onboarding, key, 'true')
+    xml_child(onboarding, 'ProtectYourPC', '3')
+    accounts = xml_child(xml_child(shell, 'UserAccounts'), 'LocalAccounts')
+    account = xml_child(accounts, 'LocalAccount', **add)
+    xml_child(account, 'Name', username)
+    xml_child(account, 'Group', 'Administrators')
+    secret = xml_child(account, 'Password')
+    xml_child(secret, 'Value', password)
+    xml_child(secret, 'PlainText', 'true')
+    ET.indent(root)
+    return ET.tostring(root, encoding='utf-8', xml_declaration=True)
+
+
+def windows_media(scratch, username, password, index, product_key):
+    answers = scratch / 'Autounattend.xml'
+    answers.write_bytes(windows_answers(username, password, index, product_key))
+    usb = scratch / 'answers.img'
+    with usb.open('wb') as image:
+        image.truncate(8 * 1024 * 1024)
+    command('mkfs.fat', '-n', 'AIPESETUP', usb)
+    command('mcopy', '-i', usb, answers, '::/Autounattend.xml')
+    answers.unlink()
+    return ['-device', 'qemu-xhci', *drive('answers', usb, 'raw', readonly=True),
+            '-device', 'usb-storage,drive=answers,removable=on']
+
+
+def drive(name, path, format_name, *, readonly=False):
+    spec = {'node-name': name, 'driver': format_name, 'read-only': readonly,
+            'file': {'driver': 'file', 'filename': str(path), 'read-only': readonly}}
+    return ['-blockdev', json.dumps(spec)]
+
+
+def firmware(windows):
+    root = Path('/usr/share/OVMF')
+    code, variables = (('OVMF_CODE_4M.ms.fd', 'OVMF_VARS_4M.ms.fd') if windows else
+                       ('OVMF_CODE_4M.fd', 'OVMF_VARS_4M.fd'))
+    result = root / code, root / variables
+    if any(not path.is_file() for path in result):
+        raise ValueError('Debian OVMF firmware is unavailable')
+    return result
+
+
+def qmp_request(wire, action, **args):
+    wire.write(json.dumps({'execute': action, 'arguments': args}).encode() + b'\n')
+    wire.flush()
+    for raw in wire:
+        reply = json.loads(raw)
+        if 'error' in reply:
+            raise RuntimeError(str(reply['error']))
+        if 'return' in reply:
+            return
+    raise RuntimeError('QEMU monitor disconnected')
+
+
+def handle_windows_boot(machine, monitor, scratch):
+    # Handle the stock DVD's first-boot prompt without typing into Windows Setup.
+    deadline = time.monotonic() + 55
+    while not monitor.exists() and machine.poll() is None and time.monotonic() < deadline:
+        time.sleep(.1)
+    if not monitor.exists() or machine.poll() is not None:
+        return
+    frame = scratch / 'boot.ppm'
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(5)
+        client.connect(str(monitor))
+        with client.makefile('rwb') as wire:
+            json.loads(wire.readline())
+            qmp_request(wire, 'qmp_capabilities')
+            while machine.poll() is None and time.monotonic() < deadline:
+                qmp_request(wire, 'screendump', filename=str(frame), format='ppm')
+                text = command('tesseract', frame, 'stdout', '-l', 'eng', '--psm', '11',
+                               capture_output=True, text=True, timeout=4).stdout
+                normalized = re.sub(r'[^a-z]', '', text.lower())
+                if 'pressanykeytobootfrom' in normalized and 'cdordvd' in normalized:
+                    qmp_request(wire, 'send-key', keys=[{'type': 'qcode', 'data': 'spc'}])
+                    return
+                time.sleep(.2)
+
+
+def run_install(args, iso, output, password, product_key):
+    windows = args.system == 'windows'
+    code, template = firmware(windows)
+    output.mkdir(mode=0o700)
+    variables = output / 'OVMF_VARS.fd'
+    shutil.copyfile(template, variables)
+    target = output / 'system.qcow2'
+    command('qemu-img', 'create', '-f', 'qcow2', target, f'{args.disk_gib}G')
+    base = ['qemu-system-x86_64', '-name', 'AIPE unattended VM installation', '-machine',
+            'q35,smm=on' if windows else 'q35', '-accel', 'kvm', '-cpu', 'host', '-smp', '4',
+            '-m', str(8192 if windows else 4096), '-display', 'gtk', '-nic', 'user,model=e1000e',
+            '-drive', f'if=pflash,format=raw,readonly=on,file={str(code).replace(",", ",,")}',
+            '-drive', f'if=pflash,format=raw,file={str(variables).replace(",", ",,")}',
+            *drive('target', target, 'qcow2'), '-device', 'ide-hd,drive=target,bus=ide.0,bootindex=1']
+    media = [*drive('installer', iso, 'raw', readonly=True), '-device', 'ide-cd,drive=installer,bus=ide.1,bootindex=2']
+    print(f'New installation disk: {target}', flush=True)
+    with tempfile.TemporaryDirectory(prefix='aipe-setup-', dir='/tmp') as path:
+        scratch = Path(path)
+        if not windows:
+            log = output / 'installer-serial.log'
+            command(*base, *media, *prepare_debian(iso, scratch, args.user, password), '-serial', f'file:{log}')
+            if INSTALL_COMPLETE not in log.read_text(errors='replace'):
+                raise RuntimeError(f'Debian installer exited before completion. See {log}')
+            command(*base)
+            return
+        tpm_state = output / 'tpm'
+        tpm_state.mkdir(mode=0o700)
+        tpm_socket = scratch / 'tpm.sock'
+        monitor = scratch / 'qmp.sock'
+        usb = windows_media(scratch, args.user, password, args.windows_index, product_key)
+        with subprocess.Popen(['swtpm', 'socket', '--tpm2', '--tpmstate', f'dir={tpm_state}',
+                               '--ctrl', f'type=unixio,path={tpm_socket}', '--flags', 'not-need-init']) as tpm:
+            try:
+                deadline = time.monotonic() + 5
+                while not tpm_socket.exists() and tpm.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.05)
+                if not tpm_socket.exists() or tpm.poll() is not None:
+                    raise RuntimeError('Could not start the Windows TPM 2.0 emulator')
+                options = ['-global', 'driver=cfi.pflash01,property=secure,value=on',
+                           '-chardev', f'socket,id=chrtpm,path={tpm_socket}', '-tpmdev',
+                           'emulator,id=tpm0,chardev=chrtpm', '-device', 'tpm-tis,tpmdev=tpm0',
+                           '-qmp', f'unix:{monitor},server=on,wait=off']
+                with subprocess.Popen([*map(str, base), *media, *usb, *options]) as machine:
+                    try:
+                        handle_windows_boot(machine, monitor, scratch)
+                        if status := machine.wait():
+                            raise subprocess.CalledProcessError(status, 'qemu-system-x86_64')
+                    finally:
+                        if machine.poll() is None:
+                            machine.terminate()
+            finally:
+                if tpm.poll() is None:
+                    tpm.terminate()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('system', choices=('debian', 'windows'))
+    parser.add_argument('iso', type=Path, help='Debian 13 amd64 netinst or official English Windows 11 x64 installation ISO')
+    parser.add_argument('output', type=Path, help='New directory for the VM disk, firmware and TPM state')
+    parser.add_argument('--user', default='aipe')
+    parser.add_argument('--password-file', type=Path, help='Read the new VM account password from a private local file')
+    parser.add_argument('--disk-gib', type=int, default=80)
+    parser.add_argument('--windows-index', type=int, help='Windows edition index in the installation ISO')
+    parser.add_argument('--windows-product-key-file', type=Path)
+    grant = parser.parse_args()
+    windows = grant.system == 'windows'
+    if windows and (not grant.windows_index or grant.windows_index < 1):
+        parser.error('Windows installation requires a positive --windows-index')
+    if not windows and (grant.windows_index or grant.windows_product_key_file):
+        parser.error('Windows setup options are only valid with the windows command')
+    if not re.fullmatch(r'[a-z][a-z0-9_]{0,15}', grant.user):
+        parser.error('Account name must start with a lowercase letter and use at most 16 lowercase letters, digits or underscores')
+    if grant.disk_gib < (64 if windows else 8):
+        parser.error('Disk size below the supported minimum (Windows 64 GiB, Debian 8 GiB)')
+    try:
+        iso = grant.iso.resolve(strict=True)
+        output = grant.output.resolve()
+        if not iso.is_file() or iso.suffix.lower() != '.iso':
+            raise ValueError('Select a regular installation ISO file')
+        if output.exists():
+            raise ValueError('The QEMU output directory must be new')
+        if not Path('/dev/kvm').exists():
+            raise ValueError('KVM is required. Enable nested KVM when running from QEMU')
+        password = grant.password_file.read_text().rstrip('\r\n') if grant.password_file else getpass('New VM account password: ')
+        if len(password) < 12 or any(ord(char) < 32 for char in password):
+            raise ValueError('Use a password with at least 12 characters and no control characters')
+        product_key = grant.windows_product_key_file.read_text().strip() if grant.windows_product_key_file else None
+        if product_key and not re.fullmatch(r'(?:[A-Z0-9]{5}-){4}[A-Z0-9]{5}', product_key, re.IGNORECASE):
+            raise ValueError('The Windows product key file does not contain a product key')
+        run_install(grant, iso, output, password, product_key)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        parser.exit(1, f'AIPE installer: {error}\n')
+
+
+if __name__ == '__main__':
+    main()

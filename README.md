@@ -2,6 +2,12 @@
 
 AIPE 以 Debian Live 为底座。当前 Linux MVP 由官方 DeepSeek Harness 读取启动证据、判断故障并选择修复，QEMU 工具执行只读采集、增量盘试修和启动验收。
 
+## 桌面预览
+
+![AIPE 中文 GNOME 桌面、DeepSeek Harness 维修模式和应用 Dock](docs/assets/aipe-desktop.png)
+
+Debian 13 Live 从 QEMU 虚拟 U 盘启动后的 1920×1080 实拍。
+
 ## Linux MVP
 
 在 amd64 Linux 上准备 Docker、Python 3.11+、curl、`guestfish`、QEMU 和 OVMF。ISO 在特权 Docker 容器内通过 `live-build` 构建，端到端验证需要宿主机 KVM。测试镜像通过只读共享传入 Live 环境，每轮启动使用独立的 `qcow2` 增量盘。修复后的来宾系统必须到达 `multi-user.target`，换回全新增量盘后必须重新出现原故障，且基础镜像的前后 SHA-256 必须一致。
@@ -75,7 +81,18 @@ AIPE_DESKTOP=gnome AIPE_GNOME_PROFILE=build/gnome-profile \
 
 GNOME Live 启动后关闭桌面自动挂载，并对常见本地块设备启用内核只读标志。通过文件管理器挂载时，UDisks 使用只读选项，ext3 和 ext4 跳过日志回放。镜像内置 `ntfs-3g`，可以只读打开 NTFS 卷和读取文件。QEMU 的基础镜像通过只读共享提供。
 
-Dock 中的「磁盘」可查看设备和分区，应用菜单中的「系统监视器」可查看进程和资源。终端包含按需运行的 `smartctl`、TestDisk、PhotoRec，以及 ext、FAT、exFAT、Btrfs 和 XFS 的检查工具。
+Dock 中的「磁盘」可查看设备和分区。应用菜单提供 GParted 和系统监视器。终端包含 Clonezilla（`ocs-sr`，配套 Partclone）、GNU ddrescue、`smartctl`、TestDisk、PhotoRec，以及 ext、FAT、exFAT、Btrfs 和 XFS 的检查工具。磁盘默认只读。
+
+### 无人值守安装到虚拟磁盘
+
+在 Live 终端运行下列命令。`aipe-install` 会提示输入新系统账户的密码，并为安装创建独立的 `system.qcow2`。目录必须是新路径。安装程序仅会看到本轮的虚拟目标磁盘及只读安装介质。需要 KVM，虚拟机中运行时需要启用嵌套虚拟化。
+
+```sh
+aipe-install debian /path/to/debian-13-amd64-netinst.iso ./debian-vm
+aipe-install windows /path/to/windows-11-x64-en-US.iso ./windows-vm --windows-index 6
+```
+
+Debian 13 netinst 使用 preseed 并需要联网。Windows 支持官方英文 x64 安装 ISO。挂载安装介质后，可用 `wimlib-imagex info /path/to/sources/install.wim` 或以 `install.esd` 替换文件名来查找 `--windows-index`。Windows 使用 UEFI、Secure Boot、虚拟 TPM 2.0 和 `Autounattend.xml`。如介质需要产品密钥，通过 `--windows-product-key-file` 指定本地文件。请保留 Windows 输出目录的虚拟磁盘、固件变量和 TPM 状态。
 
 [Linux MVP 复现步骤](docs/linux-mvp-reproduction.md)涵盖 Harness 维修模式、三个沙盒用例、NTFS 只读验收、中文输入和桌面外观。
 
