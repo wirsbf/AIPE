@@ -83,16 +83,17 @@ GNOME Live 启动后关闭桌面自动挂载，并对常见本地块设备启用
 
 Dock 中的「磁盘」可查看设备和分区。应用菜单提供 GParted 和系统监视器。终端包含 Clonezilla（`ocs-sr`，配套 Partclone）、GNU ddrescue、`smartctl`、TestDisk、PhotoRec，以及 ext、FAT、exFAT、Btrfs 和 XFS 的检查工具。磁盘默认只读。
 
-### 无人值守安装到虚拟磁盘
+### 让 Agent 无人值守安装系统
 
-在 Live 终端运行下列命令。`aipe-install` 会提示输入新系统账户的密码，并为安装创建独立的 `system.qcow2`。目录必须是新路径。安装程序仅会看到本轮的虚拟目标磁盘及只读安装介质。需要 KVM，虚拟机中运行时需要启用嵌套虚拟化。
+在 DeepSeek Harness「维修模式」中描述安装任务，提供 ISO、输出目录和密码文件路径。
 
-```sh
-aipe-install debian /path/to/debian-13-amd64-netinst.iso ./debian-vm
-aipe-install windows /path/to/windows-11-x64-en-US.iso ./windows-vm --windows-index 6
-```
+> 请用 `/media/user/RESCUE/debian-13-amd64-netinst.iso` 无人值守安装 Debian，输出到 `/home/user/debian-vm`，使用 `/home/user/.config/aipe/vm-password` 里的新虚拟机密码。请跟进安装结果。
 
-Debian 13 netinst 使用 preseed 并需要联网。Windows 支持官方英文 x64 安装 ISO。挂载安装介质后，可用 `wimlib-imagex info /path/to/sources/install.wim` 或以 `install.esd` 替换文件名来查找 `--windows-index`。Windows 使用 UEFI、Secure Boot、虚拟 TPM 2.0 和 `Autounattend.xml`。如介质需要产品密钥，通过 `--windows-product-key-file` 指定本地文件。请保留 Windows 输出目录的虚拟磁盘、固件变量和 TPM 状态。
+Agent 检查 ISO、根据你的要求选择安装参数并启动任务，再根据任务编号查看进度。密码和可选的 Windows 产品密钥由安装工具直接读取，给 Agent 提供文件路径即可。凭据文件须归当前用户所有，且仅当前用户有权读取，例如权限 `0600`。
+
+支持 Debian 13 amd64 netinst 和官方 Windows 11 英文 x64 安装 ISO。Debian 使用 preseed 并需要联网。安装 Windows 时可告诉 Agent 版本索引，也可以提供只读挂载后 `sources/install.wim` 或 `sources/install.esd` 的路径，让它查询可选版本。Windows 使用 UEFI、Secure Boot、虚拟 TPM 2.0 和 `Autounattend.xml`。安装状态提供 Debian 串口完成信号或 Windows 画面识别结果。
+
+输出目录必须是新路径，并位于有足够剩余空间的可写位置。请保留新建的 `system.qcow2`、固件变量及 Windows 的 TPM 状态。安装介质以只读方式连接。安装需要 KVM，在 QEMU 预览中使用时还需要启用嵌套虚拟化，并给内层 VM 留出所需内存，Debian 使用 4 GiB，Windows 使用 8 GiB。
 
 [Linux MVP 复现步骤](docs/linux-mvp-reproduction.md)涵盖 Harness 维修模式、三个沙盒用例、NTFS 只读验收、中文输入和桌面外观。
 

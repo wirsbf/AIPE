@@ -4,6 +4,7 @@ import { homedir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { installationTools } from './install-tools.mjs'
 
 export const inject = ['tools']
 
@@ -106,4 +107,5 @@ const repair = defineTool({
 export function apply(ctx) {
   ctx.tools.register(inspect)
   ctx.tools.register(repair)
+  for (const tool of installationTools) ctx.tools.register(tool)
 }

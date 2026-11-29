@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Install Debian 13 or Windows 11 unattended in a new QEMU disk image."""
+"""Local QEMU installation operations for the AIPE Harness tools."""
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import gzip
-from getpass import getpass
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import socket
+import stat
 import subprocess
+import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
@@ -18,10 +22,45 @@ import xml.etree.ElementTree as ET
 UNATTEND = 'urn:schemas-microsoft-com:unattend'
 WCM = 'http://schemas.microsoft.com/WMIConfig/2002/State'
 INSTALL_COMPLETE = 'AIPE_DEBIAN_INSTALL_COMPLETE'
+STATE = Path(os.environ.get('XDG_STATE_HOME') or Path.home() / '.local/state') / 'aipe/installations'
 
 
 def command(*args, **options):
     return subprocess.run([str(value) for value in args], check=True, **options)
+
+
+def local_file(path, extensions):
+    if not path.is_absolute() or path.suffix.lower() not in extensions:
+        raise ValueError(f'Select an absolute path to a {" or ".join(extensions)} file')
+    path = path.resolve(strict=True)
+    if not path.is_file():
+        raise ValueError('Installation media must be a regular file')
+    return path
+
+
+def inspect_iso(iso):
+    # 7-Zip handles both Debian's ISO 9660 and Windows' UDF installation media.
+    listing = command('7z', 'l', '-slt', '-ba', '--', iso, capture_output=True, text=True, timeout=25).stdout
+    paths = {line[7:].replace('\\', '/').lstrip('/').lower()
+             for line in listing.splitlines() if line.startswith('Path = ')}
+    debian = {'install.amd/vmlinuz', 'install.amd/initrd.gz'} <= paths
+    windows_image = next((path for path in ('sources/install.wim', 'sources/install.esd') if path in paths), None)
+    windows = 'sources/boot.wim' in paths and windows_image is not None
+    if debian == windows:
+        raise ValueError('Could not identify supported Debian amd64 or Windows installation media')
+    if windows:
+        return {'system': 'windows', 'iso': str(iso), 'windowsImage': windows_image}
+    return {'system': 'debian', 'iso': str(iso)}
+
+
+def inspect_editions(image):
+    xml = command('wimlib-imagex', 'info', image, '--xml', capture_output=True, timeout=25).stdout
+    editions = []
+    for edition in ET.fromstring(xml).findall('IMAGE'):
+        name = edition.findtext('DISPLAYNAME') or edition.findtext('NAME')
+        if name:
+            editions.append({'index': int(edition.attrib['INDEX']), 'name': name})
+    return {'image': str(image), 'editions': editions}
 
 
 def debian_answers(username, password):
@@ -189,8 +228,25 @@ def qmp_request(wire, action, **args):
         if 'error' in reply:
             raise RuntimeError(str(reply['error']))
         if 'return' in reply:
-            return
+            return reply['return']
     raise RuntimeError('QEMU monitor disconnected')
+
+
+@contextmanager
+def qmp_connection(monitor):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(5)
+        client.connect(str(monitor))
+        with client.makefile('rwb') as wire:
+            json.loads(wire.readline())
+            qmp_request(wire, 'qmp_capabilities')
+            yield wire
+
+
+def console_text(wire, frame):
+    qmp_request(wire, 'screendump', filename=str(frame), format='ppm')
+    return command('tesseract', frame, 'stdout', '-l', 'eng', '--psm', '11',
+                   capture_output=True, text=True, timeout=4).stdout.strip()
 
 
 def handle_windows_boot(machine, monitor, scratch):
@@ -200,116 +256,251 @@ def handle_windows_boot(machine, monitor, scratch):
         time.sleep(.1)
     if not monitor.exists() or machine.poll() is not None:
         return
-    frame = scratch / 'boot.ppm'
-    with socket.socket(socket.AF_UNIX) as client:
-        client.settimeout(5)
-        client.connect(str(monitor))
-        with client.makefile('rwb') as wire:
-            json.loads(wire.readline())
-            qmp_request(wire, 'qmp_capabilities')
-            while machine.poll() is None and time.monotonic() < deadline:
-                qmp_request(wire, 'screendump', filename=str(frame), format='ppm')
-                text = command('tesseract', frame, 'stdout', '-l', 'eng', '--psm', '11',
-                               capture_output=True, text=True, timeout=4).stdout
-                normalized = re.sub(r'[^a-z]', '', text.lower())
-                if 'pressanykeytobootfrom' in normalized and 'cdordvd' in normalized:
-                    qmp_request(wire, 'send-key', keys=[{'type': 'qcode', 'data': 'spc'}])
-                    return
-                time.sleep(.2)
+    with qmp_connection(monitor) as wire:
+        while machine.poll() is None and time.monotonic() < deadline:
+            text = console_text(wire, scratch / 'boot.ppm')
+            normalized = re.sub(r'[^a-z]', '', text.lower())
+            if 'pressanykeytobootfrom' in normalized and 'cdordvd' in normalized:
+                qmp_request(wire, 'send-key', keys=[{'type': 'qcode', 'data': 'spc'}])
+                return
+            time.sleep(.2)
 
 
-def run_install(args, iso, output, password, product_key):
-    windows = args.system == 'windows'
-    code, template = firmware(windows)
-    output.mkdir(mode=0o700)
+def machine_options(output, windows, code):
     variables = output / 'OVMF_VARS.fd'
-    shutil.copyfile(template, variables)
-    target = output / 'system.qcow2'
-    command('qemu-img', 'create', '-f', 'qcow2', target, f'{args.disk_gib}G')
-    base = ['qemu-system-x86_64', '-name', 'AIPE unattended VM installation', '-machine',
+    return ['qemu-system-x86_64', '-name', 'AIPE unattended VM installation', '-machine',
             'q35,smm=on' if windows else 'q35', '-accel', 'kvm', '-cpu', 'host', '-smp', '4',
             '-m', str(8192 if windows else 4096), '-display', 'gtk', '-nic', 'user,model=e1000e',
             '-drive', f'if=pflash,format=raw,readonly=on,file={str(code).replace(",", ",,")}',
             '-drive', f'if=pflash,format=raw,file={str(variables).replace(",", ",,")}',
-            *drive('target', target, 'qcow2'), '-device', 'ide-hd,drive=target,bus=ide.0,bootindex=1']
+            *drive('target', output / 'system.qcow2', 'qcow2'), '-device', 'ide-hd,drive=target,bus=ide.0,bootindex=1']
+
+
+def run_windows(options, output, scratch, monitor):
+    tpm_state = output / 'tpm'
+    tpm_state.mkdir(mode=0o700)
+    tpm_socket = scratch / 'tpm.sock'
+    with subprocess.Popen(['swtpm', 'socket', '--tpm2', '--tpmstate', f'dir={tpm_state}',
+                           '--ctrl', f'type=unixio,path={tpm_socket}', '--flags', 'not-need-init']) as tpm:
+        try:
+            deadline = time.monotonic() + 5
+            while not tpm_socket.exists() and tpm.poll() is None and time.monotonic() < deadline:
+                time.sleep(.05)
+            if not tpm_socket.exists() or tpm.poll() is not None:
+                raise RuntimeError('Could not start the Windows TPM 2.0 emulator')
+            security = ['-global', 'driver=cfi.pflash01,property=secure,value=on',
+                        '-chardev', f'socket,id=chrtpm,path={tpm_socket}', '-tpmdev',
+                        'emulator,id=tpm0,chardev=chrtpm', '-device', 'tpm-tis,tpmdev=tpm0']
+            with subprocess.Popen([*options, *security]) as machine:
+                try:
+                    handle_windows_boot(machine, monitor, scratch)
+                    if status := machine.wait():
+                        raise subprocess.CalledProcessError(status, 'qemu-system-x86_64')
+                finally:
+                    if machine.poll() is None:
+                        machine.terminate()
+        finally:
+            if tpm.poll() is None:
+                tpm.terminate()
+
+
+def run_install(job, state, config):
+    windows = state['system'] == 'windows'
+    iso, output = Path(state['iso']), Path(state['output'])
+    code, template = firmware(windows)
+    shutil.copyfile(template, output / 'OVMF_VARS.fd')
+    command('qemu-img', 'create', '-f', 'qcow2', output / 'system.qcow2', f'{config["disk_gib"]}G')
+    base = machine_options(output, windows, code)
     media = [*drive('installer', iso, 'raw', readonly=True), '-device', 'ide-cd,drive=installer,bus=ide.1,bootindex=2']
-    print(f'New installation disk: {target}', flush=True)
     with tempfile.TemporaryDirectory(prefix='aipe-setup-', dir='/tmp') as path:
         scratch = Path(path)
-        if not windows:
-            log = output / 'installer-serial.log'
-            command(*base, *media, *prepare_debian(iso, scratch, args.user, password), '-serial', f'file:{log}')
-            if INSTALL_COMPLETE not in log.read_text(errors='replace'):
-                raise RuntimeError(f'Debian installer exited before completion. See {log}')
-            command(*base)
-            return
-        tpm_state = output / 'tpm'
-        tpm_state.mkdir(mode=0o700)
-        tpm_socket = scratch / 'tpm.sock'
         monitor = scratch / 'qmp.sock'
-        usb = windows_media(scratch, args.user, password, args.windows_index, product_key)
-        with subprocess.Popen(['swtpm', 'socket', '--tpm2', '--tpmstate', f'dir={tpm_state}',
-                               '--ctrl', f'type=unixio,path={tpm_socket}', '--flags', 'not-need-init']) as tpm:
+        options = [*base, *media, '-qmp', f'unix:{monitor},server=on,wait=off']
+        state.update(state='running', monitor=str(monitor))
+        save_state(job, state)
+        if windows:
+            usb = windows_media(scratch, config['user'], config['password'], config['windows_index'], config['product_key'])
+            run_windows([*options, *usb], output, scratch, monitor)
+            return 'exited'
+        log = Path(state['serialLog'])
+        boot = prepare_debian(iso, scratch, config['user'], config['password'])
+        command(*options, *boot, '-serial', f'file:{log}')
+        if INSTALL_COMPLETE not in file_tail(log):
+            raise RuntimeError(f'Debian installer exited before its completion marker. See {log}')
+        return 'installed'
+
+
+def read_secret(path):
+    if not path.is_absolute():
+        raise ValueError('Use an absolute path to a private local credential file')
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError('Credential files must be owned by the current user and readable only by that user')
+            content = stream.read(4097)
+        if len(content) > 4096:
+            raise ValueError('Credential files must contain at most 4096 bytes')
+        return content.decode('utf-8').rstrip('\r\n')
+    except UnicodeError:
+        raise ValueError('Credential files must use UTF-8') from None
+
+
+def job_path(job_id):
+    if not re.fullmatch(r'install-[a-z0-9_]{8}', job_id):
+        raise ValueError('Use a job ID returned by the start tool')
+    return STATE / job_id
+
+
+def save_state(job, state):
+    temp = job / 'status.tmp'
+    temp.write_text(json.dumps(state), encoding='utf-8')
+    temp.replace(job / 'status.json')
+
+
+def read_state(job):
+    return json.loads((job / 'status.json').read_text(encoding='utf-8'))
+
+
+def public_state(state):
+    return {key: value for key, value in state.items() if key != 'monitor'}
+
+
+def start_installation(args):
+    windows = args.system == 'windows'
+    if windows and (args.windows_index is None or args.windows_index < 1):
+        raise ValueError('Windows installation requires a positive edition index')
+    if not windows and (args.windows_index is not None or args.windows_product_key_file is not None):
+        raise ValueError('Windows options only apply to the Windows installer')
+    if not re.fullmatch(r'[a-z][a-z0-9_]{0,15}', args.user):
+        raise ValueError('The account name must start with a lowercase letter and use up to 16 lowercase letters, digits or underscores')
+    if args.disk_gib < (64 if windows else 8):
+        raise ValueError('Minimum virtual disk size is 64 GiB for Windows and 8 GiB for Debian')
+    if not args.output.is_absolute() or args.output.is_symlink() or args.output.exists():
+        raise ValueError('Choose an absolute path for a new output directory')
+    if not os.access('/dev/kvm', os.R_OK | os.W_OK):
+        raise ValueError('KVM access is required. Enable nested KVM when running from QEMU')
+    iso = local_file(args.iso, ('.iso',))
+    if inspect_iso(iso)['system'] != args.system:
+        raise ValueError('The selected installation media does not match the requested operating system')
+    password = read_secret(args.password_file)
+    if len(password) < 12 or any(ord(char) < 32 for char in password):
+        raise ValueError('Use a new VM password of at least 12 characters without control characters')
+    product_key = read_secret(args.windows_product_key_file).strip() if args.windows_product_key_file else None
+    if product_key is not None and not re.fullmatch(r'(?:[A-Z0-9]{5}-){4}[A-Z0-9]{5}', product_key, re.IGNORECASE):
+        raise ValueError('The Windows product key file does not contain a valid key format')
+
+    output = args.output.resolve()
+    output.mkdir(mode=0o700)
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    job = Path(tempfile.mkdtemp(prefix='install-', dir=STATE))
+    state = {'jobId': job.name, 'state': 'starting', 'system': args.system, 'iso': str(iso),
+             'output': str(output), 'disk': str(output / 'system.qcow2'), 'log': str(job / 'worker.log')}
+    if not windows:
+        state['serialLog'] = str(output / 'installer-serial.log')
+    config = {'user': args.user, 'disk_gib': args.disk_gib, 'windows_index': args.windows_index,
+              'password': password, 'product_key': product_key}
+    save_state(job, state)
+    with (job / 'active').open('wb') as lock, (job / 'worker.log').open('wb') as log:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        worker = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '_worker', job.name],
+                                  stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, text=True,
+                                  start_new_session=True, pass_fds=(lock.fileno(),))
+        with worker.stdin as stream:
+            json.dump(config, stream)
+    return public_state(read_state(job))
+
+
+def run_worker(job_id):
+    job = job_path(job_id)
+    state = read_state(job)
+    try:
+        config = json.load(sys.stdin)
+        state['state'] = run_install(job, state, config)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        print(error, file=sys.stderr)
+        state.update(state='failed', error=str(error))
+    state.pop('monitor', None)
+    save_state(job, state)
+
+
+def file_tail(path):
+    try:
+        with path.open('rb') as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 8192))
+            return stream.read(8192).decode('utf-8', errors='replace')
+    except FileNotFoundError:
+        return ''
+
+
+def observe_installation(job_id, wait_seconds):
+    job = job_path(job_id)
+    deadline = time.monotonic() + wait_seconds
+    with (job / 'active').open('rb') as lock:
+        while True:
+            state = read_state(job)
+            if state['state'] not in ('starting', 'running'):
+                break
             try:
-                deadline = time.monotonic() + 5
-                while not tpm_socket.exists() and tpm.poll() is None and time.monotonic() < deadline:
-                    time.sleep(.05)
-                if not tpm_socket.exists() or tpm.poll() is not None:
-                    raise RuntimeError('Could not start the Windows TPM 2.0 emulator')
-                options = ['-global', 'driver=cfi.pflash01,property=secure,value=on',
-                           '-chardev', f'socket,id=chrtpm,path={tpm_socket}', '-tpmdev',
-                           'emulator,id=tpm0,chardev=chrtpm', '-device', 'tpm-tis,tpmdev=tpm0',
-                           '-qmp', f'unix:{monitor},server=on,wait=off']
-                with subprocess.Popen([*map(str, base), *media, *usb, *options]) as machine:
-                    try:
-                        handle_windows_boot(machine, monitor, scratch)
-                        if status := machine.wait():
-                            raise subprocess.CalledProcessError(status, 'qemu-system-x86_64')
-                    finally:
-                        if machine.poll() is None:
-                            machine.terminate()
-            finally:
-                if tpm.poll() is None:
-                    tpm.terminate()
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(.5)
+            else:
+                state = read_state(job)
+                if state['state'] in ('starting', 'running'):
+                    state.update(state='interrupted', error='The installer worker stopped before a final result')
+                break
+    result = public_state(state)
+    if 'serialLog' in state:
+        result['debianCompletionMarker'] = INSTALL_COMPLETE in file_tail(Path(state['serialLog']))
+    if state['state'] == 'running' and 'monitor' in state and Path(state['monitor']).is_socket():
+        try:
+            with tempfile.TemporaryDirectory(prefix='aipe-screen-', dir='/tmp') as temp:
+                with qmp_connection(state['monitor']) as wire:
+                    frame = Path(temp) / 'screen.ppm'
+                    result['screenText'] = console_text(wire, frame)[:2500]
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            result['screenText'] = ''
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('system', choices=('debian', 'windows'))
-    parser.add_argument('iso', type=Path, help='Debian 13 amd64 netinst or official English Windows 11 x64 installation ISO')
-    parser.add_argument('output', type=Path, help='New directory for the VM disk, firmware and TPM state')
-    parser.add_argument('--user', default='aipe')
-    parser.add_argument('--password-file', type=Path, help='Read the new VM account password from a private local file')
-    parser.add_argument('--disk-gib', type=int, default=80)
-    parser.add_argument('--windows-index', type=int, help='Windows edition index in the installation ISO')
-    parser.add_argument('--windows-product-key-file', type=Path)
-    grant = parser.parse_args()
-    windows = grant.system == 'windows'
-    if windows and (not grant.windows_index or grant.windows_index < 1):
-        parser.error('Windows installation requires a positive --windows-index')
-    if not windows and (grant.windows_index or grant.windows_product_key_file):
-        parser.error('Windows setup options are only valid with the windows command')
-    if not re.fullmatch(r'[a-z][a-z0-9_]{0,15}', grant.user):
-        parser.error('Account name must start with a lowercase letter and use at most 16 lowercase letters, digits or underscores')
-    if grant.disk_gib < (64 if windows else 8):
-        parser.error('Disk size below the supported minimum (Windows 64 GiB, Debian 8 GiB)')
+    operations = parser.add_subparsers(dest='operation', required=True)
+    inspect = operations.add_parser('inspect-iso')
+    inspect.add_argument('iso', type=Path)
+    editions = operations.add_parser('inspect-editions')
+    editions.add_argument('image', type=Path)
+    start = operations.add_parser('start')
+    start.add_argument('system', choices=('debian', 'windows'))
+    start.add_argument('iso', type=Path)
+    start.add_argument('output', type=Path)
+    start.add_argument('--user', default='aipe')
+    start.add_argument('--password-file', type=Path, required=True)
+    start.add_argument('--disk-gib', type=int, default=80)
+    start.add_argument('--windows-index', type=int)
+    start.add_argument('--windows-product-key-file', type=Path)
+    observe = operations.add_parser('observe')
+    observe.add_argument('job_id')
+    observe.add_argument('--wait-seconds', type=int, default=0, choices=range(31), metavar='0..30')
+    operations.add_parser('_worker').add_argument('job_id')
+    args = parser.parse_args()
     try:
-        iso = grant.iso.resolve(strict=True)
-        output = grant.output.resolve()
-        if not iso.is_file() or iso.suffix.lower() != '.iso':
-            raise ValueError('Select a regular installation ISO file')
-        if output.exists():
-            raise ValueError('The QEMU output directory must be new')
-        if not Path('/dev/kvm').exists():
-            raise ValueError('KVM is required. Enable nested KVM when running from QEMU')
-        password = grant.password_file.read_text().rstrip('\r\n') if grant.password_file else getpass('New VM account password: ')
-        if len(password) < 12 or any(ord(char) < 32 for char in password):
-            raise ValueError('Use a password with at least 12 characters and no control characters')
-        product_key = grant.windows_product_key_file.read_text().strip() if grant.windows_product_key_file else None
-        if product_key and not re.fullmatch(r'(?:[A-Z0-9]{5}-){4}[A-Z0-9]{5}', product_key, re.IGNORECASE):
-            raise ValueError('The Windows product key file does not contain a product key')
-        run_install(grant, iso, output, password, product_key)
-    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        if args.operation == 'inspect-iso':
+            result = inspect_iso(local_file(args.iso, ('.iso',)))
+        elif args.operation == 'inspect-editions':
+            result = inspect_editions(local_file(args.image, ('.wim', '.esd')))
+        elif args.operation == 'start':
+            result = start_installation(args)
+        elif args.operation == 'observe':
+            result = observe_installation(args.job_id, args.wait_seconds)
+        else:
+            run_worker(args.job_id)
+            return
+        print(json.dumps(result))
+    except (OSError, ValueError, RuntimeError, ET.ParseError, subprocess.SubprocessError) as error:
         parser.exit(1, f'AIPE installer: {error}\n')
 
 

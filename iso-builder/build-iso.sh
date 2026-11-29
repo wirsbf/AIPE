@@ -38,7 +38,7 @@ docker run --rm --privileged "$@" \
             root=config/includes.chroot
             cp "$gnome/desktop.list.chroot" config/package-lists/
             install -D -m 755 "$gnome/0300-desktop-settings.hook.chroot" config/hooks/live/0300-desktop-settings.hook.chroot
-            install -D -m 755 "$gnome/aipe-install" "$root/usr/local/bin/aipe-install"
+            install -D -m 755 "$gnome/aipe-install" "$root/usr/local/lib/aipe/aipe-install"
             mkdir -p "$root/opt/aipe"
             cp -a /opt/aipe/deepseek-harness "$root/opt/aipe/"
             harness=/src/iso-builder/deepseek-harness
