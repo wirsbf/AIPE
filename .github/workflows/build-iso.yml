@@ -85,11 +85,19 @@ jobs:
           AIPE_VERSION: ${{ steps.version.outputs.value }}
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends squashfs-tools xorriso
+          sudo apt-get install -y -qq --no-install-recommends fdisk squashfs-tools xorriso
           iso=build/ci/aipe-live-amd64.iso
           size=$(stat -c %s "$iso")
           test "$size" -gt 0 && test "$size" -lt 2147483648
           xorriso -indev "$iso" -report_el_torito plain | grep -F UEFI
+          sfdisk --verify "$iso"
+          layout=$(sfdisk --json "$iso")
+          data_offset=$(jq -er '.partitiontable | select(.label == "gpt") | .partitions[0].start * .sectorsize' <<< "$layout")
+          efi_offset=$(jq -er --arg guid 'c12a7328-f81f-11d2-ba4b-00a0c93ec93b' '
+            .partitiontable | .sectorsize as $sector | .partitions[] |
+            select((.type | ascii_downcase) == $guid) | .start * $sector' <<< "$layout")
+          test "$(blkid -p -O "$data_offset" -s TYPE -o value "$iso")" = iso9660
+          test "$(blkid -p -O "$efi_offset" -s TYPE -o value "$iso")" = vfat
           squash=$(mktemp "$RUNNER_TEMP/aipe-live.XXXXXX")
           trap 'rm -f "$squash"' EXIT
           xorriso -osirrox on -indev "$iso" -extract /live/filesystem.squashfs "$squash"

@@ -54,6 +54,7 @@ docker run --rm --privileged "$@" \
             root=config/includes.chroot
             cp "$gnome/desktop.list.chroot" config/package-lists/
             install -D -m 755 "$gnome/0300-desktop-settings.hook.chroot" config/hooks/live/0300-desktop-settings.hook.chroot
+            install -D -m 644 "$gnome/aipe-chromium.conf" "$root/etc/chromium.d/aipe-fullscreen"
             install -D -m 755 "$gnome/aipe-install" "$root/usr/local/lib/aipe/aipe-install"
             install -D -m 755 "$gnome/aipe-update" "$root/usr/local/bin/aipe-update"
             install -D -m 644 "$gnome/aipe-update.desktop" "$root/usr/share/applications/aipe-update.desktop"
@@ -114,7 +115,20 @@ docker run --rm --privileged "$@" \
             lb config
         fi
         lb build
-        cat live-image-amd64.hybrid.iso > /output.iso
+        optical=live-image-amd64.hybrid.iso
+        xorriso -osirrox on -indev "$optical" -extract /boot/grub/efi.img efi-usb.img
+        xorriso -padding 0 -indev "$optical" -outdev /output.iso \
+            -boot_image any replay -boot_image any partition_offset=16 \
+            -append_partition 2 0xef efi-usb.img -boot_image any appended_part_as=gpt \
+            -changes_pending yes -commit -end
+
+        # Trim xorriso write padding outside the GPT backup header.
+        layout=$(xorriso -indev /output.iso -report_system_area plain)
+        sectors=$(printf "%s\n" "$layout" | sed -n "s/^ISO image size\/512 : \([0-9][0-9]*\)$/\1/p")
+        test -n "$sectors"
+        image_bytes=$((sectors * 512))
+        test "$(stat -c %s /output.iso)" -ge "$image_bytes"
+        truncate -s "$image_bytes" /output.iso
     '
 chmod 644 "$temp_iso"
 mv -f -- "$temp_iso" "$output/aipe-live-amd64.iso"

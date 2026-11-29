@@ -1,6 +1,6 @@
 # Linux MVP 复现步骤
 
-以下命令从仓库根目录运行。需要 README 中列出的 Docker、Python、QEMU、KVM 和 OVMF 工具。测试产物放在 `build/` 下。
+以下命令从仓库根目录运行。测试产物放在 `build/` 下。[构建和宿主机依赖](build-and-release.md)
 
 ## 验证开发用沙盒执行器
 
@@ -26,6 +26,24 @@ done
 
 取证应生成 `evidence.json` 并输出 `AIPE_EVIDENCE_COLLECTED`。显式选择动作的三次开发试修应分别输出 `AIPE_FSTAB_MVP_PASS`、`AIPE_GRUB_MVP_PASS`、`AIPE_INITRAMFS_MVP_PASS`。修复后的串口日志应到达 `multi-user.target`，全新增量盘应重新出现原故障。查看 `base.sha256` 确认基础镜像前后哈希一致。重复运行时为结果另选目录。
 
+### 用例、现象与可选试修动作
+
+| 用例 | 首次启动现象 | 增量盘中的试修 |
+| --- | --- | --- |
+| `fstab` | 必需挂载项的 UUID 不存在，Debian 进入 `emergency.target` | 将挂载项改为 `nofail`，或用 `disable-mount` 注释该项 |
+| GRUB | 引用的 `/boot/vmlinuz-*` 不存在，GRUB 在加载 Linux 前报 `file … not found` | 根据 `/boot` 文件和 initrd 引用找到匹配内核，可用 `restore-kernel-path` 替换错误条目，或用 `regenerate-grub` 重建配置 |
+| initramfs | 引用不存在的 `root=PARTUUID`，内核加载后进入 initramfs 救援 shell | 根据 GPT 分区标识和 `fstab` 的根挂载记录，用 `restore-root-partuuid` 修正内核参数，或用 `rebuild-initramfs` 试修 |
+
+也可以从控制台 Live ISO 运行端到端用例，检查串口日志中的对应 `AIPE_*_MVP_PASS` 和 `AIPE_LIVE_DEMO_PASS`。
+
+```sh
+./iso-builder/build-iso.sh build/console-live
+./test-fixtures/run-live-demo.py --case fstab build/console-live/aipe-live-amd64.iso \
+    build/fstab-fixture.qcow2 build/fstab-live.log
+./test-fixtures/run-live-demo.py --case grub build/console-live/aipe-live-amd64.iso \
+    build/grub-fixture.qcow2 build/grub-live.log
+```
+
 ## Live 桌面、中文输入和维修模式
 
 ```sh
@@ -35,7 +53,7 @@ AIPE_DESKTOP=gnome ./iso-builder/build-iso.sh build/gnome-live
     build/grub-fixture.qcow2 build/fstab-fixture.qcow2 build/gnome-usb-preview
 ```
 
-QEMU 启动的是只读虚拟 U 盘，桌面分辨率为 1920×1080。检查 GNOME 为简体中文，背景是仓库随附的 AIPE 深色 SSD 壁纸，系统自动打开官方 DeepSeek Harness，底部 Dock 固定了 Harness 和磁盘。要复现本机图标和 Dock 外观，在构建前运行 `./iso-builder/export-gnome-profile.py build/gnome-profile`，并将 `AIPE_GNOME_PROFILE=build/gnome-profile` 加到构建命令前。
+QEMU 从只读虚拟 U 盘启动，通过 NAT 联网，预览分辨率为 1920×1080，内存为 6 GiB。检查 GNOME 使用简体中文，Chromium 自动全屏打开官方 DeepSeek Harness。按 `F11` 检查 AIPE 壁纸和底部 Dock 中固定的 Harness 与「磁盘」。[复现本机主题、图标和 Dock](build-and-release.md#本地桌面外观)
 
 桌面默认启用 Rime 的「明月拼音·简化字」，初始为英文状态。在 GNOME 文件管理器的搜索框或 Chromium 的输入框轻按一次 `Shift`，输入 `nihao` 后确认候选词横排，再按空格提交「你好」。再轻按一次 `Shift` 并输入 `aipe`，确认直接输入英文。左右 `Shift` 均可切换。
 
@@ -102,6 +120,6 @@ udisksctl unmount -b "$disk"
 udisksctl mount -b "$disk" -o rw
 ```
 
-也可从 Dock 打开「磁盘」，在设备列表里选择 `AIPE_NTFS` 所在的虚拟 USB 盘。应用菜单可打开「系统监视器」。在终端用 `PATH=/usr/sbin:$PATH command -v smartctl testdisk photorec e2fsck fsck.fat fsck.exfat btrfs xfs_repair` 核对检查工具。
+也可从 Dock 打开「磁盘」，在设备列表里选择 `AIPE_NTFS` 所在的虚拟 USB 盘。应用菜单可打开「系统监视器」。在终端用 `PATH=/usr/sbin:$PATH command -v gparted ocs-sr ddrescue smartctl testdisk photorec e2fsck fsck.fat fsck.exfat btrfs xfs_repair` 核对检查工具。
 
 关闭 QEMU 后，从宿主机运行 `sha256sum -c build/ntfs-probe.sha256`，确认测试盘内容一致。

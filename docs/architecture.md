@@ -2,6 +2,8 @@
 
 [Notion 原文](https://app.notion.com/p/426a1570caad81c08f23e7ce36c55216)
 
+> 本页和下列模块文档保留立项阶段设计。当前交付的功能与使用方式见 [README](../README.md)，当前构建与验收流程见 [构建与发布](build-and-release.md) 和 [Linux MVP 复现](linux-mvp-reproduction.md)。
+
 > 本文档为主从架构（Master-Detail）中的主文档，涵盖执行摘要、全局安全红线、端到端技术栈与分阶段 MVP 路线图。各模块详细实现见下方子文档。
 
 ## 一、执行摘要（Executive Summary）
