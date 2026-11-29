@@ -89,7 +89,7 @@ GNOME 登录后会检查 AIPE 的稳定版。在应用菜单打开「AIPE 更新
 
 更新器验证下载大小和 GitHub 发布记录中的 SHA-256，通过校验后才生成带版本号的 ISO。使用下载的新 ISO 启动，即可进入新版 AIPE。
 
-发布时构建带对应版本号的 GNOME ISO，并在 GitHub 以 `v0.1.0` 这样的标签发布稳定版。发布附件名为 `aipe-live-amd64.iso`，附件需要有 GitHub 提供的 SHA-256 摘要。未打版本标签的开发构建默认使用 `0.0.0`，也可显式指定版本。
+推送 `v0.1.0` 这样的版本标签后，GitHub Actions 会构建对应版本的 GNOME ISO，核对引导信息、镜像内版本、附件大小和 SHA-256，再发布稳定版。ISO 以 `aipe-live-amd64.iso` 的名称保存在 Release 附件中。Actions 也可以手动运行构建和校验。本地未打标签的构建默认使用 `0.0.0`，也可显式指定版本。
 
 ```sh
 AIPE_VERSION=0.1.0 AIPE_DESKTOP=gnome ./iso-builder/build-iso.sh build/release-v0.1.0

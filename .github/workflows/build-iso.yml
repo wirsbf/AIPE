@@ -1,0 +1,107 @@
+name: Build AIPE Live ISO
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to embed in a build-only run
+        default: '0.0.0'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aipe-iso-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-iso:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Select AIPE version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version || '0.0.0' }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=$INPUT_VERSION
+          fi
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            printf 'Invalid stable version: %s\n' "$version" >&2
+            exit 1
+          fi
+          printf 'value=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build Debian 13 GNOME Live ISO
+        env:
+          AIPE_DESKTOP: gnome
+          AIPE_VERSION: ${{ steps.version.outputs.value }}
+        run: ./iso-builder/build-iso.sh build/ci
+
+      - name: Verify bootable image and record digest
+        id: image
+        env:
+          AIPE_VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends squashfs-tools xorriso
+          iso=build/ci/aipe-live-amd64.iso
+          size=$(stat -c %s "$iso")
+          test "$size" -gt 0 && test "$size" -lt 2147483648
+          xorriso -indev "$iso" -report_el_torito plain | grep -F UEFI
+          squash=$(mktemp "$RUNNER_TEMP/aipe-live.XXXXXX")
+          trap 'rm -f "$squash"' EXIT
+          xorriso -osirrox on -indev "$iso" -extract /live/filesystem.squashfs "$squash"
+          test "$(unsquashfs -cat "$squash" usr/local/share/aipe/version)" = "$AIPE_VERSION"
+          digest=$(sha256sum "$iso" | cut -d ' ' -f 1)
+          printf 'size=%s\nsha256=%s\n' "$size" "$digest" >> "$GITHUB_OUTPUT"
+          printf 'AIPE v%s ISO SHA-256 `%s`\n' "$AIPE_VERSION" "$digest" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish verified ISO to GitHub Releases
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISO_SHA256: ${{ steps.image.outputs.sha256 }}
+          ISO_SIZE: ${{ steps.image.outputs.size }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          iso=build/ci/aipe-live-amd64.iso
+          name=${iso##*/}
+          if ! gh release view "$tag" --json isDraft >/dev/null 2>&1; then
+            gh release create "$tag" --verify-tag --draft --title "AIPE $tag" --notes "Debian 13 GNOME Live (amd64). ISO SHA-256: \`$ISO_SHA256\`."
+          fi
+          release=$(gh release view "$tag" --json isDraft,databaseId)
+          if [[ $(jq -r .isDraft <<< "$release") != true ]]; then
+            gh release view "$tag" --json url --jq .url
+            exit 0
+          fi
+          id=$(jq -r .databaseId <<< "$release")
+          endpoint="repos/$GITHUB_REPOSITORY/releases/$id"
+          asset=$(gh api "$endpoint" | jq -c --arg name "$name" '.assets[] | select(.name == $name)')
+          if [[ -z "$asset" ]]; then
+            gh release upload "$tag" "$iso"
+          fi
+          for attempt in {1..8}; do
+            asset=$(gh api "$endpoint" | jq -c --arg name "$name" '.assets[] | select(.name == $name)')
+            if jq -e --arg digest "sha256:$ISO_SHA256" --argjson size "$ISO_SIZE" \
+              '.state == "uploaded" and .digest == $digest and .size == $size' <<< "$asset" >/dev/null; then
+              gh release edit "$tag" --draft=false --latest
+              exit 0
+            fi
+            sleep 5
+          done
+          echo 'Release ISO size or digest could not be verified. The release is still a draft.' >&2
+          exit 1
