@@ -10,12 +10,15 @@ on:
         description: Version to embed in a build-only run
         default: '0.0.0'
         type: string
+      release_tag:
+        description: Existing stable tag to rebuild and publish
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: aipe-iso-${{ github.ref }}
+  group: aipe-iso-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -25,25 +28,50 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
       - name: Select AIPE version
         id: version
         env:
           INPUT_VERSION: ${{ inputs.version || '0.0.0' }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
+          tag=$INPUT_RELEASE_TAG
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            version=${GITHUB_REF_NAME#v}
-          else
-            version=$INPUT_VERSION
+            tag=$GITHUB_REF_NAME
           fi
-          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+          stable='(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
+          if [[ -n "$tag" && ! "$tag" =~ ^v$stable$ ]]; then
+            printf 'Invalid release tag: %s\n' "$tag" >&2
+            exit 1
+          fi
+          version=${tag#v}
+          version=${version:-$INPUT_VERSION}
+          if [[ ! "$version" =~ ^$stable$ ]]; then
             printf 'Invalid stable version: %s\n' "$version" >&2
             exit 1
           fi
-          printf 'value=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'value=%s\ntag=%s\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.version.outputs.tag && format('refs/tags/{0}', steps.version.outputs.tag) || github.ref }}
+          persist-credentials: false
+
+      - name: Reserve disk space on the GitHub-hosted runner
+        run: |
+          free_mib() { df -Pm "$GITHUB_WORKSPACE" | awk 'NR == 2 { print $4 }'; }
+          for sdk in /usr/local/lib/android /usr/share/dotnet /opt/ghc; do
+            if (( $(free_mib) >= 22000 )); then
+              break
+            fi
+            if [[ -d "$sdk" ]]; then
+              sudo find "$sdk" -xdev -depth -delete
+            fi
+          done
+          df -h "$GITHUB_WORKSPACE"
+          if (( $(free_mib) < 20000 )); then
+            echo 'The GitHub-hosted runner needs at least 20,000 MiB free to build and verify the ISO.' >&2
+            exit 1
+          fi
 
       - name: Build Debian 13 GNOME Live ISO
         env:
@@ -71,13 +99,14 @@ jobs:
           printf 'AIPE v%s ISO SHA-256 `%s`\n' "$AIPE_VERSION" "$digest" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Publish verified ISO to GitHub Releases
-        if: github.ref_type == 'tag'
+        if: steps.version.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
           ISO_SHA256: ${{ steps.image.outputs.sha256 }}
           ISO_SIZE: ${{ steps.image.outputs.size }}
         run: |
-          tag=$GITHUB_REF_NAME
+          tag=$RELEASE_TAG
           iso=build/ci/aipe-live-amd64.iso
           name=${iso##*/}
           if ! gh release view "$tag" --json isDraft >/dev/null 2>&1; then
