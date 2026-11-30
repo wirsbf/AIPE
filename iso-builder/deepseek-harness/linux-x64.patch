@@ -198,3 +198,40 @@ index 4e338532..3b249784 100644
    return execFileSync(executable, ['-p', 'process.versions.node'], {
      encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
    }).trim()
+diff --git a/apps/desktop/src/main.ts b/apps/desktop/src/main.ts
+index c90a110..be34b3a 100644
+--- a/apps/desktop/src/main.ts
++++ b/apps/desktop/src/main.ts
+@@ -272,6 +272,9 @@ function createWindow(preload: string, show = false, primary = false): BrowserWi
+     minWidth: 520,
+     minHeight: 600,
+     show,
++    ...(process.platform === 'linux' && app.isPackaged ? {
++      icon: join(process.resourcesPath, 'icon.png'),
++    } : {}),
+     ...(process.platform === 'win32' && primary ? {
+       backgroundColor: chromeFallbackFill(),
+       titleBarStyle: 'hidden' as const,
+@@ -1689,6 +1692,8 @@ async function main(): Promise<void> {
+   publishUpdate(updateState)
+ }
+ 
++if (process.platform === 'linux') app.setDesktopName('deepseek-harness.desktop')
++
+ const ownsDesktopInstance = claimDesktopSingleInstance(app, () => { focusPrimaryWindow() })
+ 
+ if (ownsDesktopInstance) void app.whenReady().then(main).catch(async (error: unknown) => {
+diff --git a/apps/desktop/src/welcome-window.ts b/apps/desktop/src/welcome-window.ts
+index 61fda9e..83486f5 100644
+--- a/apps/desktop/src/welcome-window.ts
++++ b/apps/desktop/src/welcome-window.ts
+@@ -25,6 +25,9 @@ export function welcomeWindowOptions(platform: NodeJS.Platform, locale: DesktopL
+     show: false,
+     title: locale.messages.welcomeTitle,
+     backgroundColor: platform === 'darwin' || platform === 'win32' ? '#00000000' : '#FFFFFF',
++    ...(platform === 'linux' && app.isPackaged ? {
++      icon: join(process.resourcesPath, 'icon.png'),
++    } : {}),
+     ...(platform === 'darwin' ? {
+       titleBarStyle: 'hidden',
+       trafficLightPosition: { x: 21, y: 21 },

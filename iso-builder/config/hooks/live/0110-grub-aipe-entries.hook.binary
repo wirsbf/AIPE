@@ -11,11 +11,12 @@ initrd=$(sed -n 's/^[[:space:]]*initrd[[:space:]]\+\(\/live\/initrd[^[:space:]]*
 
 # Preserve the existing default cmdline from the first entry for Safe Graphics / Persistence variants.
 cmdline=$(sed -n 's/^[[:space:]]*linux[[:space:]]\+\/live\/vmlinuz[^[:space:]]*[[:space:]]\+\(.*\)$/\1/p' "$grub_cfg" | head -n 1)
+cmdline_safe=$(printf '%s' "$cmdline" | sed 's/plymouth\.use-simpledrm//g; s/  */ /g')
 
 cat >> "$grub_cfg" <<EOF
 
 menuentry "AIPE Safe Graphics (nomodeset)" {
-	linux	$kernel $cmdline nomodeset
+	linux	$kernel $cmdline_safe nomodeset
 	initrd	$initrd
 }
 

@@ -69,5 +69,8 @@ wireless-regdb
 wpasupplicant
 xfsprogs
 xserver-xorg-core
+xserver-xorg-input-libinput
+xserver-xorg-video-fbdev
+xserver-xorg-video-vesa
 xorriso
 xwayland

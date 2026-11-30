@@ -107,7 +107,17 @@ docker run --rm --privileged "$@" \
             install -D -m 644 "$gnome/initramfs-modules" "$root/etc/initramfs-tools/modules"
             mkdir -p "$root/usr/share/plymouth/themes"
             cp -a "$gnome/plymouth/aipe-twilight" "$root/usr/share/plymouth/themes/"
+            install -D -m 755 /dev/stdin "$root/etc/profile.d/aipe-path.sh" <<'EOF'
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+EOF
+            install -D -m 644 /dev/stdin "$root/etc/environment.d/50-aipe-path.conf" <<'EOF'
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+EOF
             tar -xJf "$gnome/desktop-profile.tar.xz" -C "$root/"
+            if [ -f "$root/usr/share/icons/Colloid/apps/scalable/deepseek.svg" ] && [ -d "$root/usr/share/icons/AIPE-Live/scalable/apps" ]; then
+                install -D -m 644 "$root/usr/share/icons/Colloid/apps/scalable/deepseek.svg" \
+                    "$root/usr/share/icons/AIPE-Live/scalable/apps/deepseek-harness.svg"
+            fi
             install -D -m 644 "$gnome/aipe-fixtures.service" "$root/etc/systemd/system/aipe-fixtures.service"
             mkdir -p "$root/etc/systemd/system/graphical.target.wants"
             ln -s ../aipe-fixtures.service "$root/etc/systemd/system/graphical.target.wants/"

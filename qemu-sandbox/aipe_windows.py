@@ -18,6 +18,7 @@ from aipe_rescue import (
     run_cmd,
     sha256_file,
     stage0_health_check,
+    sudo_cmd,
     write_telemetry,
 )
 
@@ -155,13 +156,15 @@ def run_windows_sandbox_boot(
     output_dir.mkdir(parents=True, exist_ok=True)
     base_hash = sha256_file(base) if base.is_file() else None
     overlay = output_dir / "windows-overlay.qcow2"
-    fmt = "raw" if base.is_block_device() else json.loads(
+    is_blk = base.is_block_device()
+    runner = sudo_cmd if is_blk else run_cmd
+    fmt = "raw" if is_blk else json.loads(
         run_cmd(["qemu-img", "info", "--output=json", str(base)], timeout=15).stdout
     ).get("format", "qcow2")
-    run_cmd(["qemu-img", "create", "-q", "-f", "qcow2", "-F", fmt, "-b", str(base), str(overlay)], timeout=15)
+    runner(["qemu-img", "create", "-q", "-f", "qcow2", "-F", fmt, "-b", str(base), str(overlay)], timeout=15)
 
     patches = []
-    if base.is_file() and shutil.which("guestfish"):
+    if (base.is_file() or is_blk) and shutil.which("guestfish"):
         probe = inspect_os_via_guestfish(base)
         win = probe.get("windows", {})
         efi_dev = win.get("efiPartition")

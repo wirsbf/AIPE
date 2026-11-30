@@ -16,6 +16,10 @@ import tempfile
 import time
 import uuid
 
+os.environ["PATH"] = os.pathsep.join(
+    dict.fromkeys(["/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin", *os.environ.get("PATH", "").split(os.pathsep)])
+)
+
 STATE_BASE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "aipe"
 TELEMETRY_DIR = STATE_BASE / "telemetry"
 REPORTS_DIR = STATE_BASE / "reports"
@@ -88,9 +92,9 @@ def run_cmd(args: list[str], *, check: bool = True, timeout: int = 30, env: dict
     )
 
 
-def sudo_cmd(args: list[str], **kwargs) -> subprocess.CompletedProcess:
+def sudo_cmd(args: list[str], *, check: bool = True, timeout: int = 30, env: dict | None = None) -> subprocess.CompletedProcess:
     prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
-    return run_cmd([*prefix, *args], **kwargs)
+    return run_cmd([*prefix, *args], check=check, timeout=timeout, env=env)
 
 
 def sha256_file(path: Path) -> str:
@@ -205,7 +209,7 @@ def stage0_health_check(targets: list[str], *, injected_fault: str | None = None
     """Run zero-mount physical disk health screening before any filesystem mount or QEMU boot."""
     dmesg_errors = []
     if shutil.which("dmesg"):
-        res = run_cmd(["dmesg", "--level=err,crit,alert,emerg"], check=False, timeout=5)
+        res = sudo_cmd(["dmesg", "--level=err,crit,alert,emerg"], check=False, timeout=5)
         if res.returncode == 0:
             for line in res.stdout.splitlines():
                 if IO_ERROR_PATTERN.search(line):
@@ -230,7 +234,7 @@ def stage0_health_check(targets: list[str], *, injected_fault: str | None = None
 
         if p.is_block_device():
             if shutil.which("smartctl"):
-                res = run_cmd(["smartctl", "-H", "-A", "-j", target], check=False, timeout=15)
+                res = sudo_cmd(["smartctl", "-H", "-A", "-j", target], check=False, timeout=15)
                 if res.stdout.strip():
                     try:
                         verdict = evaluate_smart_payload(json.loads(res.stdout))
@@ -240,7 +244,7 @@ def stage0_health_check(targets: list[str], *, injected_fault: str | None = None
                     except json.JSONDecodeError:
                         pass
             if "nvme" in p.name and shutil.which("nvme"):
-                res = run_cmd(["nvme", "smart-log", target, "-o", "json"], check=False, timeout=10)
+                res = sudo_cmd(["nvme", "smart-log", target, "-o", "json"], check=False, timeout=10)
                 if res.stdout.strip():
                     try:
                         verdict = evaluate_smart_payload(json.loads(res.stdout))
@@ -281,7 +285,7 @@ def detect_encryption_magic(header: bytes) -> str | None:
 def inspect_image_partitions(image: Path) -> list[dict]:
     """Read partition layout of a disk image or block device without mounting filesystems."""
     if image.is_block_device():
-        res = run_cmd(["sfdisk", "-J", str(image)], check=False, timeout=15)
+        res = sudo_cmd(["sfdisk", "-J", str(image)], check=False, timeout=15)
         if res.returncode == 0 and res.stdout.strip():
             data = json.loads(res.stdout)
             return data.get("partitiontable", {}).get("partitions", [])
@@ -298,10 +302,15 @@ def inspect_image_partitions(image: Path) -> list[dict]:
 
 def inspect_os_via_guestfish(image: Path) -> dict:
     """Inspect partitions, encryption, Linux/Windows OS markers, and boot configs read-only."""
-    info = json.loads(run_cmd(["qemu-img", "info", "--output=json", str(image)], timeout=15).stdout)
-    fmt = info.get("format", "qcow2")
+    is_blk = image.is_block_device()
+    runner = sudo_cmd if is_blk else run_cmd
+    if is_blk:
+        fmt = "raw"
+    else:
+        info = json.loads(run_cmd(["qemu-img", "info", "--output=json", str(image)], timeout=15).stdout)
+        fmt = info.get("format", "qcow2")
     base_cmd = ["guestfish", "--ro", f"--format={fmt}", "-a", str(image), "run", ":"]
-    fs_out = run_cmd([*base_cmd, "list-filesystems"], timeout=90, env={"LIBGUESTFS_BACKEND": "direct"}).stdout
+    fs_out = runner([*base_cmd, "list-filesystems"], timeout=90, env={"LIBGUESTFS_BACKEND": "direct"}).stdout
     filesystems = {}
     for line in fs_out.splitlines():
         dev, _, kind = line.partition(": ")
@@ -325,7 +334,7 @@ def inspect_os_via_guestfish(image: Path) -> dict:
 
         # Probe key boot/OS files inside each mountable filesystem
         if kind in ("vfat", "msdos"):
-            probe = run_cmd(
+            probe = runner(
                 ["guestfish", "--ro", f"--format={fmt}", "-a", str(image), "-m", f"{dev}:/:ro", "--", "find", "/EFI"],
                 check=False,
                 timeout=60,
@@ -347,7 +356,7 @@ def inspect_os_via_guestfish(image: Path) -> dict:
                 tmp_path = Path(tmp)
                 fstab_out = tmp_path / "fstab"
                 osrel_out = tmp_path / "os-release"
-                run_cmd(
+                runner(
                     [
                         "guestfish", "--ro", f"--format={fmt}", "-a", str(image), "-m", f"{dev}:/:ro", "--",
                         "-download", "/etc/fstab", str(fstab_out), ":",
@@ -367,7 +376,7 @@ def inspect_os_via_guestfish(image: Path) -> dict:
                     findings["linux"]["fstab"] = fstab_out.read_text(errors="replace")[:2000]
 
         elif kind == "ntfs":
-            probe = run_cmd(
+            probe = runner(
                 [
                     "guestfish", "--ro", f"--format={fmt}", "-a", str(image), "-m", f"{dev}:/:ro", "--",
                     "-exists", "/Windows/System32/config/SYSTEM", ":",
@@ -505,7 +514,7 @@ def cmd_inspect_windows(args) -> int:
     if adm["availableRamMib"] < 4096:
         report["ineligibleReasons"].append(f"Available RAM {adm['availableRamMib']} MiB < 4096 MiB")
 
-    if target.is_file() and shutil.which("guestfish"):
+    if (target.is_file() or target.is_block_device()) and shutil.which("guestfish"):
         probe = inspect_os_via_guestfish(target)
         report["probe"] = probe
         win = probe.get("windows", {})
@@ -540,7 +549,11 @@ def cmd_salvage_plan(args) -> int:
     dst_dir = Path(args.destination_dir).resolve()
     dst_dir.mkdir(parents=True, exist_ok=True)
     if src.is_block_device():
-        size_bytes = int(run_cmd(["blockdev", "--getsize64", str(src)], timeout=5).stdout.strip())
+        sysfs_size = Path(f"/sys/class/block/{src.name}/size")
+        if sysfs_size.is_file():
+            size_bytes = int(sysfs_size.read_text(encoding="utf-8").strip()) * 512
+        else:
+            size_bytes = int(sudo_cmd(["blockdev", "--getsize64", str(src)], timeout=5).stdout.strip())
     else:
         size_bytes = src.stat().st_size
     free_bytes = shutil.disk_usage(dst_dir).free

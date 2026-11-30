@@ -14,4 +14,6 @@ if [ ! -f "$profile/package.json" ]; then
     )
 fi
 . /usr/local/lib/aipe/session-keyring.sh
-exec "$runtime/deepseek-harness" --class=deepseek-harness "$@"
+export CHROME_DESKTOP=deepseek-harness.desktop
+export GIO_LAUNCHED_DESKTOP_FILE=/usr/share/applications/deepseek-harness.desktop
+exec "$runtime/deepseek-harness" --name=deepseek-harness --class=deepseek-harness "$@"

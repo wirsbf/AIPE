@@ -106,12 +106,12 @@ def export_live_icons(root, parent_theme):
         "[scalable/apps]\nSize=128\nType=Scalable\nMinSize=16\nMaxSize=512\nContext=Applications\n"
     )
 
-    for target, preferred, fallback in (
-        ("org.gnome.Console", "com.mitchellh.ghostty", "org.gnome.Console"),
-        ("deepseek-harness", "deepseek-harness-desktop-rounded", "applications-development"),
+    for target, candidates in (
+        ("org.gnome.Console", ("com.mitchellh.ghostty", "org.gnome.Console")),
+        ("deepseek-harness", ("deepseek-harness-desktop-rounded", "deepseek", "applications-development")),
     ):
-        name = preferred if theme.has_icon(preferred) else fallback
-        if not theme.has_icon(name):
+        name = next((c for c in candidates if theme.has_icon(c)), None)
+        if not name:
             raise ValueError(f"Could not resolve {target!r} in the current icon theme")
         paintable = theme.lookup_icon(name, None, 64, 1, Gtk.TextDirection.NONE, Gtk.IconLookupFlags.FORCE_REGULAR)
         source = Path(paintable.get_file().get_path())

@@ -39,7 +39,7 @@ async function sandbox(prefix, options, image, marker, signal) {
   try {
     const { stdout, stderr } = await run('/usr/bin/timeout', [
       '--kill-after=5s', '10m', '/usr/local/bin/aipe-linux-mvp', ...options, image, folder,
-    ], { signal, maxBuffer: 1_000_000, env: { PATH: '/usr/local/bin:/usr/bin:/bin', LANG: 'C.UTF-8' } })
+    ], { signal, maxBuffer: 1_000_000, env: { PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', LANG: 'C.UTF-8' } })
     log = stdout + stderr
     passed = stdout.split('\n').includes(marker)
   } catch (error) {
