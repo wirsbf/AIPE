@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=PhotoRec
+Comment=Recover files by their content
+Comment[zh_CN]=根据文件内容找回数据
+Exec=/usr/bin/sudo /usr/bin/photorec
+TryExec=/usr/bin/photorec
+Icon=folder-pictures
+Terminal=true
+Categories=System;

@@ -1,20 +1,4 @@
 #!/bin/sh
 set -eu
 
-runtime=/opt/aipe/deepseek-harness
-export PATH="$runtime/bin:$PATH"
-if [ "${1-}" = web ]; then
-    shift
-    profile="${DSH_HOME:-$HOME/.dsh}/profiles/aipe"
-    if [ ! -f "$profile/package.json" ]; then
-        mkdir -p -- "$profile"
-        (
-            temp=$(mktemp "$profile/.package.XXXXXX")
-            trap 'rm -f -- "$temp"' EXIT
-            cat "$runtime/aipe-profile.json" > "$temp"
-            ln -- "$temp" "$profile/package.json" 2>/dev/null || test -f "$profile/package.json"
-        )
-    fi
-    set -- --profile aipe "$@"
-fi
-exec "$runtime/bin/node" "$runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" "$@"
+exec /opt/aipe/deepseek-harness/resources/runtime/cli/bin/dsh "$@"

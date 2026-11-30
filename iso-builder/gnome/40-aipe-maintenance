@@ -1,0 +1,7 @@
+[org/gnome/desktop/app-folders]
+folder-children=['Utilities', 'YaST', 'AIPE-Maintenance']
+
+[org/gnome/desktop/app-folders/folders/AIPE-Maintenance]
+name='PE 维护工具'
+translate=false
+apps=['org.gnome.DiskUtility.desktop', 'gparted.desktop', 'aipe-clonezilla.desktop', 'aipe-testdisk.desktop', 'aipe-photorec.desktop', 'ddrescueview.desktop', 'gsmartcontrol.desktop', 'hardinfo2.desktop', 'grsync.desktop', 'org.gnome.baobab.desktop', 'org.gnome.GHex.desktop', 'org.gnome.Logs.desktop', 'org.gnome.SystemMonitor.desktop', 'nm-connection-editor.desktop']

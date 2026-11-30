@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+runtime=/opt/aipe/deepseek-harness
+profile="${DSH_HOME:-$HOME/.dsh}/profiles/desktop"
+umask 077
+if [ ! -f "$profile/package.json" ]; then
+    mkdir -p -- "$profile"
+    (
+        temp=$(mktemp "$profile/.package.XXXXXX")
+        trap 'rm -f -- "$temp"' EXIT
+        cat "$runtime/aipe-profile.json" > "$temp"
+        ln -- "$temp" "$profile/package.json" 2>/dev/null || test -f "$profile/package.json"
+    )
+fi
+. /usr/local/lib/aipe/session-keyring.sh
+exec "$runtime/deepseek-harness" --class=deepseek-harness "$@"

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TestDisk
+Comment=Inspect lost partitions and recover files
+Comment[zh_CN]=查找丢失的分区和恢复文件
+Exec=/usr/bin/sudo /usr/bin/testdisk
+TryExec=/usr/bin/testdisk
+Icon=drive-harddisk
+Terminal=true
+Categories=System;

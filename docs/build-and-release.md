@@ -16,6 +16,10 @@ AIPE_DESKTOP=gnome ./iso-builder/build-iso.sh build/gnome-live
 
 构建产物名均为 `aipe-live-amd64.iso`。构建默认使用 `debian:trixie-slim`。可用 `AIPE_BUILDER_BASE` 指定本地 Debian 13 容器镜像，用 `AIPE_BUILD_CACHE` 指定 Docker 卷复用下载缓存。
 
+GNOME 构建会从固定的 DeepSeek 官方源码提交构建 Harness Linux amd64 桌面应用，当前源码版本为 `0.2.3-alpha.3`。构建会应用 AIPE 的 Linux 打包补丁，并使用官方工作区锁文件安装依赖。桌面应用随 AIPE ISO 更新。[源码提交](https://github.com/deepseek-ai/deepseek-harness/commit/841f76d3c51966375ebed9b25512eb4ac02079)
+
+如果宿主机通过监听在本机回环地址的 HTTPS 代理下载依赖，可设置 `HTTPS_PROXY` 和 `AIPE_DOCKER_BUILD_NETWORK=host`。
+
 ## 验证 UEFI 混合 ISO
 
 标准构建保留 El Torito UEFI 光盘引导，并提供 GPT 中可识别的 ISO9660 数据分区和 EFI 系统分区。镜像可以作为虚拟光盘使用，也可以通过镜像工具原样写入 U 盘。[实体 U 盘制盘步骤](user-guide.md#制作启动-u-盘)
@@ -29,7 +33,7 @@ sfdisk --verify "$iso"
 fdisk -l "$iso"
 ```
 
-检查 El Torito 输出包含 `UEFI`，分区表为 GPT 并列出 `EFI System`。用 [QEMU 虚拟 U 盘预览](linux-mvp-reproduction.md#live-桌面中文输入和维修模式) 检查从只读 USB 设备引导、默认全屏和 1920×1080 显示。
+检查 El Torito 输出包含 `UEFI`，分区表为 GPT 并列出 `EFI System`。用 QEMU 检查只读虚拟 U 盘引导、1920×1080 显示、Harness 桌面应用和「PE 维护工具」入口。[QEMU 虚拟 U 盘预览](linux-mvp-reproduction.md#live-桌面中文输入和维修模式)
 
 ## 本地桌面外观
 

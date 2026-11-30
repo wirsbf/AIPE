@@ -29,7 +29,8 @@ temp_iso=$(mktemp "$output/.aipe-live.XXXXXX.iso")
 trap 'rm -f -- "$temp_iso"' EXIT
 
 builder="aipe-live-builder:trixie-$desktop"
-docker build -q --target "$desktop" \
+docker build -q --target "$desktop" --network "${AIPE_DOCKER_BUILD_NETWORK:-default}" \
+    --build-arg HTTP_PROXY --build-arg HTTPS_PROXY --build-arg NO_PROXY \
     --build-arg "BUILDER_BASE=${AIPE_BUILDER_BASE:-debian:trixie-slim}" -t "$builder" "$repo/iso-builder"
 set --
 if [ -n "${AIPE_BUILD_CACHE:-}" ]; then
@@ -53,8 +54,13 @@ docker run --rm --privileged "$@" \
             gnome=/src/iso-builder/gnome
             root=config/includes.chroot
             cp "$gnome/desktop.list.chroot" config/package-lists/
+            cp "$gnome/maintenance.list.chroot" config/package-lists/
+            for app in "$gnome"/maintenance-apps/*.desktop; do
+                install -D -m 644 "$app" "$root/usr/share/applications/${app##*/}"
+            done
             install -D -m 755 "$gnome/0300-desktop-settings.hook.chroot" config/hooks/live/0300-desktop-settings.hook.chroot
             install -D -m 644 "$gnome/aipe-chromium.conf" "$root/etc/chromium.d/aipe-fullscreen"
+            install -D -m 644 "$gnome/session-keyring.sh" "$root/usr/local/lib/aipe/session-keyring.sh"
             install -D -m 755 "$gnome/aipe-install" "$root/usr/local/lib/aipe/aipe-install"
             install -D -m 755 "$gnome/aipe-update" "$root/usr/local/bin/aipe-update"
             install -D -m 644 "$gnome/aipe-update.desktop" "$root/usr/share/applications/aipe-update.desktop"
@@ -66,10 +72,12 @@ docker run --rm --privileged "$@" \
             mkdir -p "$root/opt/aipe"
             cp -a /opt/aipe/deepseek-harness "$root/opt/aipe/"
             harness=/src/iso-builder/deepseek-harness
-            install -m 644 "$harness/aipe-profile.json" "$root/opt/aipe/deepseek-harness/aipe-profile.json"
-            mkdir -p "$root/opt/aipe/deepseek-harness/node_modules/@aipe"
-            cp -a "$harness/repair-bundle" "$root/opt/aipe/deepseek-harness/node_modules/@aipe/dsh-repair"
-            cp -a "$harness/repair-tool" "$root/opt/aipe/deepseek-harness/node_modules/@aipe/dsh-repair-tool"
+            desktop_runtime="$root/opt/aipe/deepseek-harness"
+            chmod 4755 "$desktop_runtime/chrome-sandbox"
+            install -m 644 "$harness/aipe-profile.json" "$desktop_runtime/aipe-profile.json"
+            install -D -m 644 "$desktop_runtime/resources/icon.png" \
+                "$root/usr/share/icons/hicolor/512x512/apps/deepseek-harness.png"
+            install -D -m 755 "$gnome/aipe-harness-desktop" "$root/usr/local/bin/aipe-harness-desktop"
             install -D -m 755 "$gnome/dsh" "$root/usr/local/bin/dsh"
             install -D -m 644 "$gnome/deepseek-harness.desktop" "$root/usr/share/applications/deepseek-harness.desktop"
             install -D -m 644 "$gnome/monitors.xml" "$root/etc/xdg/monitors.xml"
@@ -80,6 +88,7 @@ docker run --rm --privileged "$@" \
             install -D -m 644 "$gnome/10-aipe-mounts" "$root/etc/dconf/db/local.d/10-aipe-mounts"
             install -D -m 644 "$gnome/30-aipe-favorites" "$root/etc/dconf/db/local.d/30-aipe-favorites"
             install -D -m 644 "$gnome/30-aipe-input" "$root/etc/dconf/db/local.d/30-aipe-input"
+            install -D -m 644 "$gnome/40-aipe-maintenance" "$root/etc/dconf/db/local.d/40-aipe-maintenance"
             for rime_config in "$gnome"/rime/*.custom.yaml; do
                 install -D -m 644 "$rime_config" "$root/etc/skel/.config/ibus/rime/${rime_config##*/}"
             done
@@ -107,7 +116,7 @@ docker run --rm --privileged "$@" \
         chmod +x auto/config
         if [ "$AIPE_DESKTOP" = gnome ]; then
             lb config --archive-areas "main non-free-firmware" \
-                --chroot-squashfs-compression-type zstd --chroot-squashfs-compression-level 7
+                --chroot-squashfs-compression-type zstd --chroot-squashfs-compression-level 15
         else
             install -D -m 755 /src/iso-builder/run-fixture-demo.sh config/includes.chroot/usr/local/lib/aipe/run-fixture-demo
             mkdir -p config/includes.chroot/etc/systemd/system/multi-user.target.wants
@@ -127,7 +136,8 @@ docker run --rm --privileged "$@" \
         sectors=$(printf "%s\n" "$layout" | sed -n "s/^ISO image size\/512 : \([0-9][0-9]*\)$/\1/p")
         test -n "$sectors"
         image_bytes=$((sectors * 512))
-        test "$(stat -c %s /output.iso)" -ge "$image_bytes"
+        size=$(/usr/bin/stat -c %s /output.iso)
+        test "$size" -ge "$image_bytes"
         truncate -s "$image_bytes" /output.iso
     '
 chmod 644 "$temp_iso"

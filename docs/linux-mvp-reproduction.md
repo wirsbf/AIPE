@@ -53,7 +53,7 @@ AIPE_DESKTOP=gnome ./iso-builder/build-iso.sh build/gnome-live
     build/grub-fixture.qcow2 build/fstab-fixture.qcow2 build/gnome-usb-preview
 ```
 
-QEMU 从只读虚拟 U 盘启动，通过 NAT 联网，预览分辨率为 1920×1080，内存为 6 GiB。检查 GNOME 使用简体中文，Chromium 自动全屏打开官方 DeepSeek Harness。按 `F11` 检查 AIPE 壁纸和底部 Dock 中固定的 Harness 与「磁盘」。[复现本机主题、图标和 Dock](build-and-release.md#本地桌面外观)
+QEMU 从只读虚拟 U 盘启动，通过 NAT 联网，预览分辨率为 1920×1080，内存为 6 GiB。检查 GNOME 使用简体中文，DeepSeek Harness 自动以桌面应用启动。按 `Super` 打开概览，检查 AIPE 壁纸和 Dock 中固定的 Harness 与「磁盘」。应用列表里的「PE 维护工具」集中提供磁盘、恢复和诊断入口。[复现本机主题、图标和 Dock](build-and-release.md#本地桌面外观)
 
 桌面默认启用 Rime 的「明月拼音·简化字」，初始为英文状态。在 GNOME 文件管理器的搜索框或 Chromium 的输入框轻按一次 `Shift`，输入 `nihao` 后确认候选词横排，再按空格提交「你好」。再轻按一次 `Shift` 并输入 `aipe`，确认直接输入英文。左右 `Shift` 均可切换。
 

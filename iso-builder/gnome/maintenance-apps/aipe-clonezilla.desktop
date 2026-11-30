@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Clonezilla
+Comment=Clone disks and restore disk images
+Comment[zh_CN]=克隆磁盘和恢复磁盘映像
+Exec=/usr/bin/sudo /usr/sbin/clonezilla
+TryExec=/usr/sbin/clonezilla
+Icon=drive-harddisk
+Terminal=true
+Categories=System;

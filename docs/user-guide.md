@@ -10,7 +10,7 @@
 
 ## 桌面和输入法
 
-GNOME 使用简体中文。登录后直接进入 Chromium 里的 DeepSeek Harness，按 `F11` 可退出全屏。Harness 固定在 Dock。可以使用 NetworkManager 连接有线网或 Wi-Fi，无线网卡能否使用取决于对应驱动和固件。
+GNOME 使用简体中文。登录后自动打开 DeepSeek Harness 桌面应用，Dock 也可重新打开它。Chromium 可从应用列表单独启动。可以使用 NetworkManager 连接有线网或 Wi-Fi，无线网卡能否使用取决于对应驱动和固件。
 
 桌面默认启用 Rime「明月拼音·简化字」，初始为英文。轻按任一 `Shift` 切换中英文，候选词横排。切到中文后输入 `nihao`，按空格提交「你好」。
 
@@ -28,7 +28,16 @@ GNOME 使用简体中文。登录后直接进入 Chromium 里的 DeepSeek Harnes
 
 GNOME Live 关闭桌面自动挂载，并对常见本地块设备设置内核只读标志。文件管理器使用只读挂载，ext3 和 ext4 跳过日志回放。可通过内置 `ntfs-3g` 读取 NTFS 文件。
 
-在 Dock 打开「磁盘」查看设备和分区。应用菜单提供 GParted 和系统监视器。终端内置 Clonezilla（`ocs-sr`，配套 Partclone）、GNU ddrescue、`smartctl`、TestDisk、PhotoRec，以及 ext、FAT、exFAT、Btrfs 和 XFS 检查工具。
+从应用列表打开「PE 维护工具」。Clonezilla、TestDisk 和 PhotoRec 会在终端窗口中运行。
+
+| 用途 | 常用工具 |
+| --- | --- |
+| 分区和磁盘映像 | GNOME「磁盘」、GParted、Clonezilla、`gdisk`、`gpart`、`partclone` |
+| 数据恢复和备份 | TestDisk、PhotoRec、GNU ddrescue、ddrescueview（查看抢救进度）、Grsync、磁盘空间分析器 |
+| 磁盘和硬件诊断 | GSmartControl、`smartctl`、`nvme`、Hardinfo2、`lshw`、`memtester`、GNOME「日志」和「系统监视器」 |
+| 低层查看和网络 | GHex、`efibootmgr`、NetworkManager 连接编辑器、`dig`、`ethtool`、`traceroute`、`tcpdump` |
+
+终端还提供 ext、FAT、exFAT、Btrfs 和 XFS 检查工具。做磁盘试修时，建议先复制出镜像，在独立增量盘上验证。
 
 ## 无人值守安装到 QEMU 虚拟磁盘
 
