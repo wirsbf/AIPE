@@ -148,44 +148,12 @@ mkdir -p /var/tmp/tpm-test
 swtpm socket --daemon --pid file=/var/tmp/tpm-test/swtpm.pid --tpmstate dir=/var/tmp/tpm-test --ctrl type=unixio,path=/var/tmp/tpm-test/swtpm.sock --tpm2
 test -S /var/tmp/tpm-test/swtpm.sock
 kill "$(cat /var/tmp/tpm-test/swtpm.pid)" 2>/dev/null || true
-python3 - <<'PY'
-# Generate a clean high-contrast PGM image of BSOD stop text (5x7 bitmap font, no external libs)
-FONT = {
-    ' ': [0,0,0,0,0,0,0],
-    ':': [0,4,0,0,0,4,0],
-    '_': [0,0,0,0,0,0,31],
-    '.': [0,0,0,0,0,12,12],
-    '0': [14,17,19,21,25,17,14], '7': [31,1,2,4,8,8,8], 'B': [30,17,17,30,17,17,30],
-    'X': [17,17,10,4,10,17,17], 'A': [14,17,17,31,17,17,17], 'C': [14,17,16,16,16,17,14],
-    'D': [30,17,17,17,17,17,30], 'E': [31,16,16,30,16,16,31], 'I': [14,4,4,4,4,4,14],
-    'L': [16,16,16,16,16,16,31], 'N': [17,25,21,19,17,17,17], 'O': [14,17,17,17,17,17,14],
-    'S': [15,16,16,14,1,1,30], 'T': [31,4,4,4,4,4,4], 'V': [17,17,17,17,17,10,4],
-    'H': [17,17,17,31,17,17,17], 'R': [30,17,17,30,20,18,17], 'Y': [17,17,10,4,4,4,4],
-}
-line = "INACCESSIBLE_BOOT_DEVICE 0X0000007B STORAHCI.SYS"
-# Use lowercase/upper consistently; Tesseract reads clean uppercase text cleanly
-scale = 5
-pad = 24
-w = pad * 2 + len(line) * 6 * scale
-h = pad * 2 + 7 * scale
-buf = bytearray([255] * (w * h))
-for ci, ch in enumerate(line):
-    rows = FONT.get(ch, FONT[' '])
-    ox = pad + ci * 6 * scale
-    for ry, bits in enumerate(rows):
-        for rx in range(5):
-            if bits & (1 << (4 - rx)):
-                for sy in range(scale):
-                    for sx in range(scale):
-                        buf[(pad + ry * scale + sy) * w + ox + rx * scale + sx] = 0
-with open('/var/tmp/bsod_probe.pgm', 'wb') as f:
-    f.write(f"P5\n{w} {h}\n255\n".encode() + buf)
-PY
-aipe-rescue ocr-screen /var/tmp/bsod_probe.pgm > /tmp/ocr.json
+aipe-rescue ocr-screen /mnt/t/bsod_probe.png > /tmp/ocr.json
 python3 - <<'PY'
 import json
 d = json.load(open('/tmp/ocr.json'))
 assert 'INACCESSIBLE_BOOT_DEVICE' in d['stopCodes'], d
+assert '0x0000007B' in d['stopCodes'], d
 assert any(x.lower() == 'storahci.sys' for x in d['failingDrivers']), d
 print("SWTPM_AND_BSOD_OCR_OK")
 PY
