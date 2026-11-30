@@ -260,6 +260,15 @@ def run_guest_console_e2e(iso: Path, work: Path, artifacts: Path) -> None:
     share = work / "share"
     share.mkdir(exist_ok=True)
     shutil.copyfile(REPO / "tests/guest_verify.sh", share / "guest_verify.sh")
+    subprocess.run(
+        [
+            "magick", "-size", "960x220", "xc:white", "-fill", "black",
+            "-pointsize", "34", "-gravity", "center",
+            "-annotate", "+0+0", "INACCESSIBLE_BOOT_DEVICE\\n0x0000007B storahci.sys",
+            str(share / "bsod_probe.png"),
+        ],
+        check=True,
+    )
     seed = REPO / "build/debian13-seed.qcow2"
     if seed.is_file():
         shutil.copyfile(seed, share / "debian13-seed.qcow2")
@@ -345,7 +354,8 @@ def run_safe_graphics_test(iso: Path, artifacts: Path) -> None:
         cmd = [
             "qemu-system-x86_64", "-machine", "q35", "-accel", "kvm", "-cpu", "host",
             "-m", "4096", "-smp", "4",
-            "-vga", "std", "-display", "none", "-device", "qemu-xhci", "-device", "usb-tablet",
+            "-vga", "none", "-device", "virtio-vga,xres=1280,yres=720", "-display", "none",
+            "-device", "qemu-xhci", "-device", "usb-tablet",
             "-nic", "none", "-no-reboot",
             "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
             "-drive", f"if=pflash,format=raw,file={vars_fd}",
@@ -365,8 +375,10 @@ def run_safe_graphics_test(iso: Path, artifacts: Path) -> None:
                 time.sleep(0.35)
             capture_png(qmp_sock, artifacts / "08b_safe_graphics_grub.png")
             qmp_send_keys(qmp_sock, ["ret"])
-            time.sleep(42)
-            capture_png(qmp_sock, artifacts / "09_safe_graphics_desktop.png")
+            time.sleep(44)
+            desktop_png = artifacts / "09_safe_graphics_desktop.png"
+            capture_png(qmp_sock, desktop_png)
+            assert desktop_png.stat().st_size > 150_000, f"Safe Graphics desktop image unexpectedly small: {desktop_png.stat().st_size}"
         finally:
             if vm.poll() is None:
                 vm.terminate()

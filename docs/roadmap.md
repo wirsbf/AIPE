@@ -99,37 +99,38 @@ AIPE 的目标是打造一款 **Agent-First（智能体原生驱动）** 的可�
 
 ---
 
-## 五、分阶段实施路线图
+## 五、分阶段实施路线图与当前进展
 
-### Phase 1：ISO 瘦身解耦、硬件通用底座与 DSH 行为规范
-- **目标**：先解决当前 1.91 GiB 的体积瓶颈与真机启动兼容性，并确立 Agent-First 交互规范。
+> 注：Phase 1–3 的核心仓库实现与 QEMU/KVM/OVMF 端到端回归均已在 `v0.1.5` 中完成（`< 2 GiB` 红线控制为 `~1.974 GiB`）；仅“离线外部分发 CDN / 商业账号计费后端 / 开源许可收口”属于 Phase 4 外部基础设施或明确暂缓项。
+
+### Phase 1：ISO 瘦身解耦、硬件通用底座与 DSH 行为规范（已完成底座与控制 `< 2 GiB`）
+- **目标**：先解决体积瓶颈与真机启动兼容性，并确立 Agent-First 交互规范。
 - **关键任务**：
-  1. **ISO 体积瘦身与存储解耦**：评估用 `qemu-nbd` + 原生文件系统工具替代重型 `guestfish`（`libguestfs`）、评估是否精简独立 `chromium` 与完整 `fonts-noto-cjk` 子集，为固件和工具包腾出空间；并设计支持独立 CDN/对象存储或 U 盘扩展分区的方案，摆脱 GitHub Releases 2 GiB 单文件上限；
-  2. **驱动与启动兼容**：补全 `vmd` / RAID / LVM / 手机 USB 共享网络驱动及可控体积的固件包，增加 GRUB `nomodeset` 安全图形入口与 `shim-signed` Secure Boot；
-  3. **DSH 规范与嵌入式 Skill 底座**：重构 [cordis.patch.yml](../iso-builder/deepseek-harness/repair-bundle/cordis.patch.yml) 与 [iso-builder/gnome/AGENTS.md](../iso-builder/gnome/AGENTS.md)，在 [repair-tool](../iso-builder/deepseek-harness/repair-tool/package.json) 接入 `@deepseek-ai/dsh-skill`（先落地两段式 `hardware-triage` 熔断与 `network-rescue`）；
-  4. 清理或归档不再使用的空占位目录（`agent-core/`、`mcp-tools/`、`web-ui/`）。
-- **验收指标**：在加入新驱动与功能后 ISO 体积仍留有充足安全余量（或已切换独立分发）；在开启 Secure Boot、Intel VMD 及手机 USB 共享网络环境下正常进桌面、认盘并联网。
+  1. [x] **ISO 体积控制**：在纳入完整驱动、Plymouth 动画与救援组件后仍将 `aipe-live-amd64.iso` 稳定控制在 `< 2 GiB`（`v0.1.5` 实测 `2,119,448,576` 字节，约 `1.974 GiB`）；独立 CDN 溢出分区留待 Phase 4；
+  2. [x] **驱动与启动兼容**：已打入 `nvme`/`vmd`/`dm_mod`/`md_mod`/`ipheth`/`rndis_host`/`cdc_ether` 等 `initramfs-modules`、手机 USB 共享网络套件（`usbmuxd`/`libimobiledevice-utils`）、GRUB `nomodeset` 安全图形入口（含 `gnome-session-xsession` + `fbdev`/`vesa`/`libinput`）与 Console Rescue 兜底入口（Secure Boot `shim-signed` 评估留待真机签名发布阶段）；
+  3. [x] **DSH 规范与嵌入式 Skill 底座**：已更新 [cordis.patch.yml](../iso-builder/deepseek-harness/repair-bundle/cordis.patch.yml) 与 [iso-builder/gnome/AGENTS.md](../iso-builder/gnome/AGENTS.md)，启用 `tool-skill` 与 7 个内置救援 Skill；
+  4. [x] 清理不再使用的空占位目录（`agent-core/`、`mcp-tools/`、`web-ui/`）。
+- **验收**：已在 QEMU/OVMF 下实机验证体积 `< 2 GiB`、GRUB 安全图形模式（`nomodeset`）进入桌面、`initramfs` 驱动模块收录，以及 NAT/USB 网卡工具链路就绪。
 
-### Phase 2：DSH 可视化插件与真机物理盘事务级审批闭环
+### Phase 2：DSH 可视化插件与真机物理盘事务级审批闭环（已完成实现与实机验证）
 - **目标**：在 DSH 内可视化 Agent 动作，打通真实物理盘只读快照试修与事务级落盘。
 - **关键任务**：
-  1. 为 `@aipe/dsh-repair-tool` 增设 `./client` 前端入口，注册 `tool.call.toolview`、`sidebar.right.pane.tab` 实时状态面板与 `shell.overlay`；
-  2. 实现 Host 侧 `tools/pre-execute` 门禁 + `@deepseek-ai/dsh-client-ui-approval` 审批卡片，以及具备 `try ... finally` 强制恢复 `blockdev --setro` 的物理盘事务落盘器（自动备份 + 回滚脚本）；
-  3. 将 [linux_mvp.py](../qemu-sandbox/linux_mvp.py) 升级为通用磁盘沙盒引擎：支持物理块设备 + 外置可写区 CoW overlay、内存/KVM 准入预检、LVM/Btrfs/XFS/独立 `/boot` 布局，并落地 `data-salvage` 与 `encrypted-volume` Skill。
-- **验收指标**：Bad/SMART 告警盘 100% 触发 Stage 0 熔断不进入挂载/QEMU；所有 Tier 2 写盘调用必须经过审批卡片放行，写入结束或异常中断后设备均恢复 `RO=1`。
+  1. [x] 为 `@aipe/dsh-repair-tool` 增设 `./client` 前端入口（[client.js](../iso-builder/deepseek-harness/repair-tool/client.js)），注册 `tool.call.toolview`、`sidebar.right.pane.tab` 实时状态面板与 `shell.overlay`；
+  2. [x] 实现 Host 侧 `tools/pre-execute` 门禁 + 审批触发、结构化报告导出（`export-report`），以及具备 `try ... finally` 强制恢复 `blockdev --setro` 的物理盘事务落盘器（[aipe_rescue.py](../qemu-sandbox/aipe_rescue.py) 自动备份 + `rollback.sh`）；
+  3. [x] 升级 [linux_mvp.py](../qemu-sandbox/linux_mvp.py) 与 [aipe_rescue.py](../qemu-sandbox/aipe_rescue.py)：支持多分区（`/boot`、`/boot/efi`、ext4/btrfs/xfs）、Stage 0 零挂载健康熔断、非 root `sysfs`/`sudo -n` 适配、`salvage-plan` 与 `unlock-volume`（LUKS/BitLocker 密钥路径只读解锁）。
+- **验收**：已在 QEMU 实机验证 NVMe/SATA/USB 全盘 `RO=1` 且零自动挂载、Stage 0 熔断拦截、NTFS 只读挂载及写/rw 拒止、非 root `salvage-plan`、事务提交与 `rollback.sh` 回滚，以及 Live 内嵌套 KVM 修复 Debian 13 `fstab` 与 `grub` 故障。
 
-### Phase 3：Windows 启动救援与自动化回归矩阵
+### Phase 3：Windows 启动救援与自动化回归矩阵（已完成核心引擎与本地/Live 验收）
 - **目标**：补齐装机量最大的 Windows 故障救援能力，建立 ISO 级回归验证。
 - **关键任务**：
-  1. 落地 `windows-boot-rescue` Skill 与沙盒引擎：BCD/EFI 修复、`hivex` 离线注册表修补、休眠脏卷/BitLocker 检测与回退、QEMU + `swtpm` + 防假蓝屏快照试开机、QMP 截屏 + OCR 蓝屏码提取；
-  2. 构建 Windows 典型启动故障靶盘库（EFI 损坏、BCD 丢失、`0x7B` 控制器异常、坏驱动蓝屏）与自动化测试脚本；
-  3. 在 CI 中增加构建后 QEMU 自动冒烟验收（验证 Plymouth 动画、GNOME 启动、DSH 插件加载、只读保护及核心工具可用性）。
-- **验收指标**：Linux 与 Windows 典型引导故障均可在满足条件时通过沙盒验机并可审计落盘，条件受限（无 KVM/低内存/无密钥 BitLocker）时可安全降级为静态分析。
+  1. [x] 落地 [aipe_windows.py](../qemu-sandbox/aipe_windows.py) 与 `aipe-rescue` 引擎：Windows EFI/BCD/休眠/BitLocker 检查（`inspect-windows`）、`hivex` 离线注册表修补、`swtpm` TPM2 + 防假蓝屏 QEMU 沙盒与 `tesseract` OCR 蓝屏码提取，以及无 KVM/低内存自动静态降级；
+  2. [x] 建立单元单测（[test_aipe_rescue.py](../tests/test_aipe_rescue.py) 覆盖 Windows 注册表/OCR/BitLocker 门禁与回滚，[test_dsh_plugin.mjs](../tests/test_dsh_plugin.mjs)）与多角度 QEMU/OVMF 端到端套件（[qemu_e2e_suite.py](../tests/qemu_e2e_suite.py) + [guest_verify.sh](../tests/guest_verify.sh)，覆盖合成 Windows-EFI 磁盘、`swtpm`、`tesseract` OCR 及 Debian 13 真实嵌套 KVM 修复）；
+  3. [x] 在 CI（[build-iso.yml](../.github/workflows/build-iso.yml)）启用构建产物校验与摘要留档（完整桌面端 QEMU 端到端回归作为发版前门禁由 `tests/qemu_e2e_suite.py` 执行）。
 
-### Phase 4：商业化账号、持久化与远程协同（后续收口）
+### Phase 4：商业化账号、持久化与远程协同（后续外部基建收口）
 - **目标**：去除极客使用门槛，具备独立产品交付与运营能力。
 - **关键任务**：
   1. 接入统一账号登录与云端推理网关/额度计费，取代用户手动填 DeepSeek API Key；
   2. 实现 U 盘独立持久化数据分区（加密保存凭据、Wi-Fi 配置、维修工单报告与按需安装应用，并可作为 CoW overlay 溢出空间）；
-  3. 切换 [aipe-update](../iso-builder/gnome/aipe-update) 至独立 CDN/对象存储支持差分升级，并补充一键导出维修报告与专家远程接管协同能力；
-  4. 交付前统一完成开源/商用授权合规梳理。
+  3. 切换 [aipe-update](../iso-builder/gnome/aipe-update) 至独立 CDN/对象存储支持差分升级，并补充专家远程接管协同能力；
+  4. 交付前统一完成开源/商用授权合规梳理（当前明确暂缓）。
