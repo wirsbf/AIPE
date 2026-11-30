@@ -1,6 +1,7 @@
 7zip
 btrfs-progs
 ca-certificates
+chntpw
 chromium
 chromium-sandbox
 clonezilla
@@ -8,6 +9,7 @@ cpio
 curl
 dbus-user-session
 dconf-cli
+dislocker
 dosfstools
 e2fsprogs
 exfatprogs
@@ -40,6 +42,8 @@ ibus-rime
 iw
 libgl1-mesa-dri
 libgomp1
+libhivex-bin
+libimobiledevice-utils
 libnotify-bin
 mtools
 nautilus
@@ -57,6 +61,8 @@ swtpm
 tesseract-ocr
 tesseract-ocr-eng
 testdisk
+udisks2
+usbmuxd
 user-setup
 wimtools
 wireless-regdb

@@ -50,6 +50,10 @@ docker run --rm --privileged "$@" \
         find config -name .gitkeep -type f -delete
         find config -mindepth 1 -depth -type d -empty -delete
         install -D -m 755 /src/qemu-sandbox/linux_mvp.py config/includes.chroot/usr/local/bin/aipe-linux-mvp
+        install -D -m 755 /src/qemu-sandbox/aipe_rescue.py config/includes.chroot/usr/local/lib/aipe/aipe_rescue.py
+        install -D -m 644 /src/qemu-sandbox/aipe_windows.py config/includes.chroot/usr/local/lib/aipe/aipe_windows.py
+        mkdir -p config/includes.chroot/usr/local/bin
+        ln -s ../lib/aipe/aipe_rescue.py config/includes.chroot/usr/local/bin/aipe-rescue
         if [ "$AIPE_DESKTOP" = gnome ]; then
             gnome=/src/iso-builder/gnome
             root=config/includes.chroot
@@ -79,6 +83,7 @@ docker run --rm --privileged "$@" \
                 "$root/usr/share/icons/hicolor/512x512/apps/deepseek-harness.png"
             install -D -m 755 "$gnome/aipe-harness-desktop" "$root/usr/local/bin/aipe-harness-desktop"
             install -D -m 755 "$gnome/dsh" "$root/usr/local/bin/dsh"
+            install -D -m 644 "$gnome/AGENTS.md" "$root/etc/skel/.dsh/AGENTS.md"
             install -D -m 644 "$gnome/deepseek-harness.desktop" "$root/usr/share/applications/deepseek-harness.desktop"
             install -D -m 755 "$gnome/aipe-workbuddy" "$root/usr/local/bin/aipe-workbuddy"
             install -D -m 644 "$gnome/workbuddy.desktop" "$root/usr/share/applications/workbuddy.desktop"
@@ -99,6 +104,7 @@ docker run --rm --privileged "$@" \
             install -D -m 644 "$gnome/30-aipe-wallpaper" "$root/etc/dconf/db/local.d/30-aipe-wallpaper"
             install -D -m 644 "$gnome/aipe-wallpaper.png" "$root/usr/share/backgrounds/aipe/aipe-wallpaper.png"
             install -D -m 644 "$gnome/plymouthd.conf" "$root/etc/plymouth/plymouthd.conf"
+            install -D -m 644 "$gnome/initramfs-modules" "$root/etc/initramfs-tools/modules"
             mkdir -p "$root/usr/share/plymouth/themes"
             cp -a "$gnome/plymouth/aipe-twilight" "$root/usr/share/plymouth/themes/"
             tar -xJf "$gnome/desktop-profile.tar.xz" -C "$root/"

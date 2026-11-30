@@ -106,6 +106,15 @@ jobs:
           printf 'size=%s\nsha256=%s\n' "$size" "$digest" >> "$GITHUB_OUTPUT"
           printf 'AIPE v%s ISO SHA-256 `%s`\n' "$AIPE_VERSION" "$digest" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Upload built ISO artifact on manual dispatch
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: aipe-live-amd64-iso
+          path: build/ci/aipe-live-amd64.iso
+          compression-level: 0
+          retention-days: 3
+
       - name: Publish verified ISO to GitHub Releases
         if: steps.version.outputs.tag != ''
         env:

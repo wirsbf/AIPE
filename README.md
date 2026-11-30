@@ -28,4 +28,4 @@ AIPE 是基于 Debian 13 Live 的中文 GNOME 救援环境。AIPE 从 DeepSeek �
 
 - **使用** · 制作启动 U 盘、维修模式、磁盘工具、无人值守安装和更新。[用户指南](docs/user-guide.md)
 - **开发与验收** · 构建 ISO、预览桌面、发布稳定版，以及复现三个启动故障。[构建与发布](docs/build-and-release.md) · [Linux MVP 复现](docs/linux-mvp-reproduction.md)
-- **架构设计** · 立项阶段的 Notion 设计总览和分模块方案。[架构设计归档](docs/architecture.md)
+- **演进规划与架构** · 当前商业化与 Agent-First 演进规划，以及早期立项设计归档。[演进规划](docs/roadmap.md) · [早期设计归档](docs/archive/architecture.md)

@@ -1,0 +1,12 @@
+# Common storage, RAID, LVM, and USB tethering modules for Live hardware compatibility.
+nvme
+vmd
+ahci
+sd_mod
+uas
+usb_storage
+dm_mod
+md_mod
+ipheth
+rndis_host
+cdc_ether

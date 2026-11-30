@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+
+grub_cfg=boot/grub/grub.cfg
+[ -f "$grub_cfg" ] || exit 0
+grep -q 'AIPE Safe Graphics' "$grub_cfg" && exit 0
+
+kernel=$(sed -n 's/^[[:space:]]*linux[[:space:]]\+\(\/live\/vmlinuz[^[:space:]]*\).*$/\1/p' "$grub_cfg" | head -n 1)
+initrd=$(sed -n 's/^[[:space:]]*initrd[[:space:]]\+\(\/live\/initrd[^[:space:]]*\).*$/\1/p' "$grub_cfg" | head -n 1)
+[ -n "$kernel" ] && [ -n "$initrd" ] || exit 0
+
+# Preserve the existing default cmdline from the first entry for Safe Graphics / Persistence variants.
+cmdline=$(sed -n 's/^[[:space:]]*linux[[:space:]]\+\/live\/vmlinuz[^[:space:]]*[[:space:]]\+\(.*\)$/\1/p' "$grub_cfg" | head -n 1)
+
+cat >> "$grub_cfg" <<EOF
+
+menuentry "AIPE Safe Graphics (nomodeset)" {
+	linux	$kernel $cmdline nomodeset
+	initrd	$initrd
+}
+
+menuentry "AIPE Live (Persistence)" {
+	linux	$kernel $cmdline persistence
+	initrd	$initrd
+}
+
+menuentry "AIPE Console Rescue (dsh)" {
+	linux	$kernel boot=live components locales=zh_CN.UTF-8 console=tty0 console=ttyS0,115200n8 systemd.unit=multi-user.target findiso=\${iso_path}
+	initrd	$initrd
+}
+EOF

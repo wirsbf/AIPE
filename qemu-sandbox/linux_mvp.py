@@ -34,11 +34,62 @@ ANSI_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 FAULT_LABELS = {"fstab": "emergency.target", "grub": "GRUB missing kernel", "initramfs": "initramfs missing root"}
 
 
+def _detect_linux_mounts(image, mode):
+    """Detect root (and optional /boot or /boot/efi) partitions for single or multi-partition Linux."""
+    info = json.loads(subprocess.check_output(
+        ["qemu-img", "info", "--output=json", str(image)], timeout=15,
+    ))
+    raw_fmt = info.get("format", "qcow2")
+    probe = subprocess.run(
+        ["guestfish", "--ro", f"--format={raw_fmt}", "-a", str(image), "run", ":", "list-filesystems"],
+        check=True, timeout=90, capture_output=True, text=True,
+        env={**os.environ, "LIBGUESTFS_BACKEND": "direct"},
+    ).stdout.splitlines()
+    fs_map = {}
+    for line in probe:
+        dev, _, kind = line.partition(": ")
+        if dev and kind and kind != "unknown":
+            fs_map[dev] = kind
+    if fs_map.get("/dev/sda1") == "ext4" and len(fs_map) == 1:
+        return [f"/dev/sda1:/:{mode}:ext4"], "/dev/sda", "1", "/dev/sda1", raw_fmt
+
+    mounts = []
+    root_dev, root_part_num = None, "1"
+    for dev, kind in fs_map.items():
+        if kind in ("ext4", "ext3", "btrfs", "xfs"):
+            has_etc = subprocess.run(
+                ["guestfish", "--ro", f"--format={raw_fmt}", "-a", str(image), "-m", f"{dev}:/:ro", "--", "exists", "/etc/fstab"],
+                check=False, timeout=45, capture_output=True, text=True,
+                env={**os.environ, "LIBGUESTFS_BACKEND": "direct"},
+            )
+            if "true" in has_etc.stdout:
+                root_dev = dev
+                mounts.insert(0, f"{dev}:/:{mode}:{kind}")
+                match = re.search(r"(\d+)$", dev)
+                if match:
+                    root_part_num = match.group(1)
+            else:
+                has_grub = subprocess.run(
+                    ["guestfish", "--ro", f"--format={raw_fmt}", "-a", str(image), "-m", f"{dev}:/:ro", "--", "exists", "/grub/grub.cfg"],
+                    check=False, timeout=45, capture_output=True, text=True,
+                    env={**os.environ, "LIBGUESTFS_BACKEND": "direct"},
+                )
+                if "true" in has_grub.stdout:
+                    mounts.append(f"{dev}:/boot:{mode}:{kind}")
+    for dev, kind in fs_map.items():
+        if kind in ("vfat", "msdos"):
+            mounts.append(f"{dev}:/boot/efi:{mode}")
+    if not mounts:
+        mounts = [f"/dev/sda1:/:{mode}:ext4"]
+    return mounts, "/dev/sda", root_part_num, root_dev or "/dev/sda1", raw_fmt
+
+
 def guestfish(image, *commands, writable=False, timeout=120, capture_output=False):
     mode = "rw" if writable else "ro"
+    mounts, _disk, _part_num, _root_dev, fmt = _detect_linux_mounts(image, mode)
+    mount_args = [arg for spec in mounts for arg in ("-m", spec)]
     return subprocess.run(
-        ["guestfish", f"--{mode}", "--format=qcow2", "-a", str(image),
-         "-m", f"/dev/sda1:/:{mode}:ext4", "--", *commands],
+        ["guestfish", f"--{mode}", f"--format={fmt}", "-a", str(image), *mount_args, "--", *commands],
         check=True, timeout=timeout, capture_output=capture_output, text=True,
         env={**os.environ, "LIBGUESTFS_BACKEND": "direct"},
     )
@@ -204,8 +255,9 @@ def replace_root(config, previous, target):
 def inspect_initramfs(base, output, evidence):
     config = output / "grub.cfg.before"
     fstab = output / "fstab.root-source"
+    _mounts, root_disk, root_part_num, root_dev, _fmt = _detect_linux_mounts(base, "ro")
     partuuid, filesystem, *boot_files = guestfish(
-        base, "part-get-gpt-guid", "/dev/sda", "1", ":", "vfs-type", "/dev/sda1", ":",
+        base, "part-get-gpt-guid", root_disk, root_part_num, ":", "vfs-type", root_dev, ":",
         "download", GRUB_CONFIG, str(config), ":", "download", "/etc/fstab", str(fstab), ":", "ls", "/boot",
         capture_output=True,
     ).stdout.strip().splitlines()
@@ -217,7 +269,7 @@ def inspect_initramfs(base, output, evidence):
     ]
     alert = ROOT_ALERT.search(evidence or "")
     original = config.read_text()
-    if (not alert or filesystem != "ext4" or roots != [f"PARTUUID={partuuid}"]
+    if (not alert or filesystem not in ("ext4", "ext3", "xfs", "btrfs") or roots != [f"PARTUUID={partuuid}"]
             or partuuid == alert[1].lower() or configured_roots(original) != {alert[1].lower()}):
         raise ValueError("Boot evidence, GRUB root argument, and the inspected root partition disagree")
     pairs = installed_boot_pairs(original, set(boot_files))
@@ -225,7 +277,7 @@ def inspect_initramfs(base, output, evidence):
     return {
         "initramfs_alert": evidence,
         "configured_root_partuuid": alert[1].lower(),
-        "root_partition": "/dev/sda1", "partuuid": partuuid, "filesystem": filesystem,
+        "root_partition": root_dev, "partuuid": partuuid, "filesystem": filesystem,
         "fstab_root": roots[0], "kernel_version": version,
     }
 

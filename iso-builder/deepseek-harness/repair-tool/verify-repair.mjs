@@ -5,6 +5,8 @@ import { basename, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { installationTools } from './install-tools.mjs'
+import { registerTier2ApprovalGate, rescueTools } from './rescue-tools.mjs'
+import { registerAipeSkills } from './skills.mjs'
 
 export const inject = ['tools']
 
@@ -69,7 +71,7 @@ function output(withInspection = false) {
 
 const inspect = defineTool({
   name: 'inspect_linux_boot_failure',
-  description: '启动只读 QCOW2 的独立增量盘，采集串口、fstab、GRUB 启动条目和磁盘标识。根据这些证据由你诊断。',
+  description: '启动只读 QCOW2 的独立增量盘，采集串口、fstab、GRUB 启动条目和磁盘标识。调用前须向用户说明检查内容。',
   parameters: {
     image: { type: 'string', required: true, description: '用户选定的独立 QCOW2 绝对路径。预览环境也接受样本名 fstab、grub、initramfs。' },
   },
@@ -87,7 +89,7 @@ const inspect = defineTool({
 
 const repair = defineTool({
   name: 'verify_linux_boot_repair',
-  description: '按你指定的修复动作和目标在独立增量盘试修，并验证二次启动、原故障复现和基础镜像哈希。',
+  description: '按你指定的修复动作和目标在独立增量盘试修，并验证二次启动、原故障复现和基础镜像哈希。执行前须向用户说明试修策略且不改原盘。',
   parameters: {
     inspectionId: { type: 'string', required: true, description: '同一镜像的只读取证编号' },
     strategy: { type: 'string', enum: [...cases.keys()], required: true, description: '根据证据和用户要求选定的动作' },
@@ -108,4 +110,7 @@ export function apply(ctx) {
   ctx.tools.register(inspect)
   ctx.tools.register(repair)
   for (const tool of installationTools) ctx.tools.register(tool)
+  for (const tool of rescueTools) ctx.tools.register(tool)
+  registerAipeSkills(ctx)
+  registerTier2ApprovalGate(ctx)
 }

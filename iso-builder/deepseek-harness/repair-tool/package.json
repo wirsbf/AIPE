@@ -1,7 +1,15 @@
 {
   "name": "@aipe/dsh-repair-tool",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "exports": "./verify-repair.mjs"
+  "exports": {
+    ".": "./verify-repair.mjs",
+    "./client": "./client.js"
+  },
+  "dsh": {
+    "client": {
+      "platform": "web"
+    }
+  }
 }
