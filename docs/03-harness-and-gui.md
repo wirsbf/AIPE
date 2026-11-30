@@ -8,10 +8,9 @@
 
 ## 一、模型与 Harness 架构设计
 
-### 1. 双模推理路由
+### 1. 模型推理接入
 
-- **云端主脑（默认）**：通过 OpenAI 兼容协议接入 DeepSeek API（可一键切换其他云端模型），支持 SSE 流式输出与多轮 Tool Calling，负责深度日志推理与修复方案编排。
-- **离线兜底（断网模式）**：当目标机无 Wi-Fi 且未接入手机 USB 共享网络时，自动切换至 U 盘独立数据分区存放的 4B–8B 量化小模型（GGUF + `llama.cpp` 纯 CPU 推理），保证无网环境下仍可完成基础日志解析与引导修复。
+- **云端推理**：通过 OpenAI 兼容协议接入 DeepSeek API（可一键切换其他云端模型），支持 SSE 流式输出与多轮 Tool Calling，负责深度日志推理与修复方案编排。
 
 ### 2. 视觉信息补齐（OCR 桥接）
 
@@ -101,7 +100,7 @@ Live 系统内挂载 `host_src` 到 `/app/src` 后，在宿主机 IDE 改完代�
 ```txt
 deepseek-rescue-harness/
 ├── iso-builder/        # Debian live-build 配置、hooks 与包清单
-├── agent-core/         # 双模推理路由、Prompt 编排与 OCR 引擎
+├── agent-core/         # 推理路由、Prompt 编排与 OCR 引擎
 ├── mcp-tools/          # Tier 0 / Tier 1 / Tier 2 受控工具集
 ├── qemu-sandbox/       # CoW 快照控制、QMP 截屏与 noVNC 桥接
 ├── web-ui/             # 双栏工作台与安全审批卡片前端

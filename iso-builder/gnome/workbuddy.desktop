@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=WorkBuddy
+Comment=Install or launch WorkBuddy AI assistant
+Comment[zh_CN]=安装或启动 WorkBuddy AI 助手
+Exec=/usr/local/bin/aipe-workbuddy %u
+Icon=workbuddy
+StartupWMClass=WorkBuddy
+Terminal=false
+Categories=Development;

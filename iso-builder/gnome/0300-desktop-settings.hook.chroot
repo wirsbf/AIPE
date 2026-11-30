@@ -3,3 +3,11 @@ set -eu
 
 dconf update
 systemctl --root=/ disable smartmontools.service
+if command -v plymouth-set-default-theme >/dev/null 2>&1; then
+    plymouth-set-default-theme -R aipe-twilight
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    for dir in /usr/share/icons/AIPE-Live /usr/share/icons/Colloid /usr/share/icons/hicolor; do
+        [ -f "$dir/index.theme" ] && gtk-update-icon-cache -f "$dir" || true
+    done
+fi

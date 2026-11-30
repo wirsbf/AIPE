@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=AIPE Twilight
+Description=AIPE Fluid Optical Glass boot and shutdown theme
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/aipe-twilight
+ScriptFile=/usr/share/plymouth/themes/aipe-twilight/aipe-twilight.script

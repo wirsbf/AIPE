@@ -5,6 +5,7 @@ chromium
 chromium-sandbox
 clonezilla
 cpio
+curl
 dbus-user-session
 dconf-cli
 dosfstools
@@ -46,6 +47,7 @@ network-manager
 ntfs-3g
 openssl
 partclone
+plymouth
 python3-gi
 qemu-system-gui
 rime-data-luna-pinyin

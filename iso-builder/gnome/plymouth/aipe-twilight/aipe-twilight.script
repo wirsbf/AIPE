@@ -1,0 +1,254 @@
+// AIPE Twilight Plymouth Theme Script (60 Hz Fluid Optical Glass Edition)
+
+PI = 3.14159265;
+Plymouth.SetRefreshRate(60);
+
+fun clamp(v, lo, hi) {
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+mode = Plymouth.GetMode();
+is_shutdown = (mode == "shutdown");
+is_reboot = (mode == "reboot");
+
+screen_w = Window.GetWidth();
+screen_h = Window.GetHeight();
+screen_x = Window.GetX();
+screen_y = Window.GetY();
+
+Window.SetBackgroundTopColor(0.035, 0.024, 0.070);
+Window.SetBackgroundBottomColor(0.035, 0.024, 0.070);
+
+// 1. Cover-fit optical glass background
+bg_orig = Image("bg.png");
+bg_w = bg_orig.GetWidth();
+bg_h = bg_orig.GetHeight();
+scale_x = screen_w / bg_w;
+scale_y = screen_h / bg_h;
+bg_scale = Math.Max(scale_x, scale_y);
+disp_w = Math.Int(bg_w * bg_scale + 0.5);
+disp_h = Math.Int(bg_h * bg_scale + 0.5);
+bg_off_x = screen_x + Math.Int((screen_w - disp_w) / 2);
+bg_off_y = screen_y + Math.Int((screen_h - disp_h) / 2);
+
+if (disp_w == bg_w && disp_h == bg_h) {
+    bg_img = bg_orig;
+} else {
+    bg_img = bg_orig.Scale(disp_w, disp_h);
+}
+bg_spr = Sprite(bg_img);
+bg_spr.SetPosition(bg_off_x, bg_off_y, 0);
+
+// 2. Soft vignette overlay (darker when shutting down / rebooting)
+vig_orig = Image("vignette.png");
+if (screen_w == vig_orig.GetWidth() && screen_h == vig_orig.GetHeight()) {
+    vig_img = vig_orig;
+} else {
+    vig_img = vig_orig.Scale(screen_w, screen_h);
+}
+vig_spr = Sprite(vig_img);
+vig_spr.SetPosition(screen_x, screen_y, 5);
+if (is_shutdown || is_reboot) {
+    vig_spr.SetOpacity(0.52);
+} else {
+    vig_spr.SetOpacity(0.22);
+}
+
+fun map_x(nx) {
+    return bg_off_x + nx * disp_w;
+}
+fun map_y(ny) {
+    return bg_off_y + ny * disp_h;
+}
+
+// 3. Breathing amber and twilight-violet optical refraction halos
+aura_size = Math.Int(clamp(disp_h * 0.42, 240, 640));
+aura_amber_spr = Sprite(Image("aura_amber.png").Scale(aura_size, aura_size));
+aura_amber_spr.SetPosition(
+    Math.Int(map_x(0.24) - aura_size / 2),
+    Math.Int(map_y(0.44) - aura_size / 2),
+    10
+);
+aura_amber_spr.SetOpacity(0.35);
+
+aura_violet_spr = Sprite(Image("aura_violet.png").Scale(aura_size, aura_size));
+aura_violet_spr.SetPosition(
+    Math.Int(map_x(0.72) - aura_size / 2),
+    Math.Int(map_y(0.56) - aura_size / 2),
+    10
+);
+aura_violet_spr.SetOpacity(0.30);
+
+// 4. Bottom-center frosted glass HUD pill
+ui_scale = clamp(screen_h / 1080.0, 0.72, 1.40);
+hud_raw = Image("hud_pill.png");
+hud_w = Math.Int(hud_raw.GetWidth() * ui_scale);
+hud_h = Math.Int(hud_raw.GetHeight() * ui_scale);
+hud_x = screen_x + Math.Int((screen_w - hud_w) / 2);
+hud_y = screen_y + Math.Int(screen_h * 0.84 - hud_h / 2);
+
+hud_spr = Sprite(hud_raw.Scale(hud_w, hud_h));
+hud_spr.SetPosition(hud_x, hud_y, 30);
+
+// 60-frame pre-scaled spinner
+frames_count = 60;
+spin_size = Math.Int(36 * ui_scale);
+for (i = 0; i < frames_count; i++) {
+    if (i < 10) idx_str = "0" + i;
+    else idx_str = "" + i;
+    if (is_shutdown || is_reboot) {
+        spin_imgs[i] = Image("spinner_shutdown_" + idx_str + ".png").Scale(spin_size, spin_size);
+    } else {
+        spin_imgs[i] = Image("spinner_" + idx_str + ".png").Scale(spin_size, spin_size);
+    }
+}
+spin_spr = Sprite(spin_imgs[0]);
+spin_spr.SetPosition(
+    hud_x + Math.Int(28 * ui_scale),
+    hud_y + Math.Int(11 * ui_scale),
+    35
+);
+
+// Status label
+if (is_shutdown) label_raw = Image("label_shutdown.png");
+else if (is_reboot) label_raw = Image("label_reboot.png");
+else if (mode == "resume") label_raw = Image("label_resume.png");
+else if (mode == "updates" || mode == "system-upgrade" || mode == "firmware-upgrade") label_raw = Image("label_updates.png");
+else label_raw = Image("label_boot.png");
+
+label_w = Math.Int(label_raw.GetWidth() * ui_scale);
+label_h = Math.Int(label_raw.GetHeight() * ui_scale);
+label_spr = Sprite(label_raw.Scale(label_w, label_h));
+label_spr.SetPosition(
+    hud_x + Math.Int(76 * ui_scale),
+    hud_y + Math.Int(13 * ui_scale),
+    35
+);
+
+// Luminous comet progress rail
+wave_w = Math.Int(300 * ui_scale);
+wave_h = Math.Int(4 * ui_scale);
+if (wave_h < 3) wave_h = 3;
+wave_x = hud_x + Math.Int(40 * ui_scale);
+wave_y = hud_y + Math.Int(52 * ui_scale);
+
+wave_track_spr = Sprite(Image("wave_track.png").Scale(wave_w, wave_h));
+wave_track_spr.SetPosition(wave_x, wave_y, 35);
+
+comet_w = Math.Int(120 * ui_scale);
+if (is_shutdown || is_reboot) {
+    comet_raw = Image("wave_comet_shutdown.png");
+} else {
+    comet_raw = Image("wave_comet.png");
+}
+comet_spr = Sprite(comet_raw.Scale(comet_w, wave_h));
+comet_travel = wave_w - comet_w;
+comet_spr.SetPosition(wave_x, wave_y, 37);
+
+msg_spr = Sprite();
+prompt_spr = Sprite();
+entry_spr = Sprite();
+
+tick = 0;
+
+fun refresh_callback() {
+    tick++;
+    t_sec = tick / 60.0;
+
+    if (is_shutdown || is_reboot) {
+        s_idx = (frames_count - 1) - (tick % frames_count);
+    } else {
+        s_idx = tick % frames_count;
+    }
+    spin_spr.SetImage(spin_imgs[s_idx]);
+
+    // Smooth cosine comet glide (1.9s cycle)
+    wave_u = 0.5 - 0.5 * Math.Cos(t_sec * (2.0 * PI / 1.9));
+    comet_spr.SetX(wave_x + Math.Int(wave_u * comet_travel));
+
+    // Gentle optical glass breathing
+    if (is_shutdown || is_reboot) {
+        aura_amber_spr.SetOpacity(0.18 + 0.22 * (0.5 + 0.5 * Math.Sin(t_sec * 1.6)));
+        aura_violet_spr.SetOpacity(0.22 + 0.28 * (0.5 + 0.5 * Math.Sin(t_sec * 1.6 + 1.4)));
+    } else {
+        aura_amber_spr.SetOpacity(0.28 + 0.36 * (0.5 + 0.5 * Math.Sin(t_sec * 2.0)));
+        aura_violet_spr.SetOpacity(0.24 + 0.32 * (0.5 + 0.5 * Math.Sin(t_sec * 2.0 + 1.6)));
+    }
+}
+
+Plymouth.SetRefreshFunction(refresh_callback);
+
+fun message_callback(text) {
+    if (text && text != "") {
+        m_img = Image.Text(text, 0.96, 0.94, 0.98, 0.92, "Noto Sans CJK SC 11");
+        msg_spr.SetImage(m_img);
+        msg_spr.SetPosition(
+            screen_x + Math.Int((screen_w - m_img.GetWidth()) / 2),
+            hud_y - Math.Int(32 * ui_scale),
+            45
+        );
+        msg_spr.SetOpacity(1.0);
+    } else {
+        msg_spr.SetOpacity(0.0);
+    }
+}
+Plymouth.SetMessageFunction(message_callback);
+
+fun display_normal_callback() {
+    prompt_spr.SetOpacity(0.0);
+    entry_spr.SetOpacity(0.0);
+}
+Plymouth.SetDisplayNormalFunction(display_normal_callback);
+
+fun display_password_callback(prompt, bullets) {
+    p_text = prompt;
+    if (!p_text || p_text == "") p_text = "Enter passphrase:";
+    p_img = Image.Text(p_text, 1.0, 0.88, 0.65, 1.0, "Noto Sans CJK SC Bold 12");
+    prompt_spr.SetImage(p_img);
+    prompt_spr.SetPosition(
+        screen_x + Math.Int((screen_w - p_img.GetWidth()) / 2),
+        hud_y - Math.Int(72 * ui_scale),
+        50
+    );
+    prompt_spr.SetOpacity(1.0);
+
+    dots = "";
+    for (i = 0; i < bullets; i++) dots = dots + "*";
+    if (dots == "") dots = " ";
+    e_img = Image.Text(dots, 0.98, 0.72, 0.45, 1.0, "Noto Sans Bold 15");
+    entry_spr.SetImage(e_img);
+    entry_spr.SetPosition(
+        screen_x + Math.Int((screen_w - e_img.GetWidth()) / 2),
+        hud_y - Math.Int(44 * ui_scale),
+        50
+    );
+    entry_spr.SetOpacity(1.0);
+}
+Plymouth.SetDisplayPasswordFunction(display_password_callback);
+
+fun display_question_callback(prompt, entry) {
+    p_img = Image.Text(prompt, 1.0, 0.88, 0.65, 1.0, "Noto Sans CJK SC Bold 12");
+    prompt_spr.SetImage(p_img);
+    prompt_spr.SetPosition(
+        screen_x + Math.Int((screen_w - p_img.GetWidth()) / 2),
+        hud_y - Math.Int(72 * ui_scale),
+        50
+    );
+    prompt_spr.SetOpacity(1.0);
+
+    e_img = Image.Text(entry, 0.96, 0.95, 0.98, 1.0, "Noto Sans CJK SC 12");
+    entry_spr.SetImage(e_img);
+    entry_spr.SetPosition(
+        screen_x + Math.Int((screen_w - e_img.GetWidth()) / 2),
+        hud_y - Math.Int(44 * ui_scale),
+        50
+    );
+    entry_spr.SetOpacity(1.0);
+}
+Plymouth.SetDisplayQuestionFunction(display_question_callback);
+
+fun quit_callback() {
+}
+Plymouth.SetQuitFunction(quit_callback);

@@ -2,7 +2,7 @@ ARG BUILDER_BASE=debian:trixie-slim
 FROM $BUILDER_BASE AS console
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates debootstrap live-build xorriso \
+    && apt-get install -y --no-install-recommends ca-certificates debootstrap live-build xorriso xz-utils \
     && rm -rf /var/lib/apt/lists/*
 
 FROM $BUILDER_BASE AS harness-desktop

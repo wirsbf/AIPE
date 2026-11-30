@@ -80,12 +80,16 @@ docker run --rm --privileged "$@" \
             install -D -m 755 "$gnome/aipe-harness-desktop" "$root/usr/local/bin/aipe-harness-desktop"
             install -D -m 755 "$gnome/dsh" "$root/usr/local/bin/dsh"
             install -D -m 644 "$gnome/deepseek-harness.desktop" "$root/usr/share/applications/deepseek-harness.desktop"
+            install -D -m 755 "$gnome/aipe-workbuddy" "$root/usr/local/bin/aipe-workbuddy"
+            install -D -m 644 "$gnome/workbuddy.desktop" "$root/usr/share/applications/workbuddy.desktop"
+            install -D -m 644 "$gnome/workbuddy.svg" "$root/usr/share/icons/hicolor/scalable/apps/workbuddy.svg"
             install -D -m 644 "$gnome/monitors.xml" "$root/etc/xdg/monitors.xml"
             install -D -m 644 "$gnome/20-aipe-gnome.conf" "$root/etc/live/config.conf.d/20-aipe-gnome.conf"
             install -D -m 644 "$gnome/99-aipe-readonly.rules" "$root/etc/udev/rules.d/99-aipe-readonly.rules"
             install -D -m 644 "$gnome/mount_options.conf" "$root/etc/udisks2/mount_options.conf"
             install -D -m 644 "$gnome/10-aipe-dock" "$root/etc/dconf/db/local.d/10-aipe-dock"
             install -D -m 644 "$gnome/10-aipe-mounts" "$root/etc/dconf/db/local.d/10-aipe-mounts"
+            install -D -m 644 "$gnome/20-aipe-appearance" "$root/etc/dconf/db/local.d/20-aipe-appearance"
             install -D -m 644 "$gnome/30-aipe-favorites" "$root/etc/dconf/db/local.d/30-aipe-favorites"
             install -D -m 644 "$gnome/30-aipe-input" "$root/etc/dconf/db/local.d/30-aipe-input"
             install -D -m 644 "$gnome/40-aipe-maintenance" "$root/etc/dconf/db/local.d/40-aipe-maintenance"
@@ -94,17 +98,21 @@ docker run --rm --privileged "$@" \
             done
             install -D -m 644 "$gnome/30-aipe-wallpaper" "$root/etc/dconf/db/local.d/30-aipe-wallpaper"
             install -D -m 644 "$gnome/aipe-wallpaper.png" "$root/usr/share/backgrounds/aipe/aipe-wallpaper.png"
+            install -D -m 644 "$gnome/plymouthd.conf" "$root/etc/plymouth/plymouthd.conf"
+            mkdir -p "$root/usr/share/plymouth/themes"
+            cp -a "$gnome/plymouth/aipe-twilight" "$root/usr/share/plymouth/themes/"
+            tar -xJf "$gnome/desktop-profile.tar.xz" -C "$root/"
             install -D -m 644 "$gnome/aipe-fixtures.service" "$root/etc/systemd/system/aipe-fixtures.service"
             mkdir -p "$root/etc/systemd/system/graphical.target.wants"
             ln -s ../aipe-fixtures.service "$root/etc/systemd/system/graphical.target.wants/"
             if [ -d /desktop-profile ]; then
                 cp -a /desktop-profile/. "$root/"
-                if [ -f "$root/usr/share/icons/AIPE-Live/index.theme" ]; then
-                    sed -i "s/^Icon=.*/Icon=deepseek-harness/" "$root/usr/share/applications/deepseek-harness.desktop"
-                elif [ -f "$root/usr/share/icons/hicolor/scalable/apps/deepseek-harness-desktop-rounded.svg" ]; then
-                    sed -i "s/^Icon=.*/Icon=deepseek-harness-desktop-rounded/" \
-                        "$root/usr/share/applications/deepseek-harness.desktop"
-                fi
+            fi
+            if [ -f "$root/usr/share/icons/AIPE-Live/index.theme" ]; then
+                sed -i "s/^Icon=.*/Icon=deepseek-harness/" "$root/usr/share/applications/deepseek-harness.desktop"
+            elif [ -f "$root/usr/share/icons/hicolor/scalable/apps/deepseek-harness-desktop-rounded.svg" ]; then
+                sed -i "s/^Icon=.*/Icon=deepseek-harness-desktop-rounded/" \
+                    "$root/usr/share/applications/deepseek-harness.desktop"
             fi
             install -D -m 644 "$root/usr/share/applications/deepseek-harness.desktop" \
                 "$root/etc/xdg/autostart/deepseek-harness.desktop"
@@ -116,6 +124,7 @@ docker run --rm --privileged "$@" \
         chmod +x auto/config
         if [ "$AIPE_DESKTOP" = gnome ]; then
             lb config --archive-areas "main non-free-firmware" \
+                --bootappend-live "boot=live components locales=zh_CN.UTF-8 quiet splash plymouth.use-simpledrm vt.global_cursor_default=0 loglevel=3" \
                 --chroot-squashfs-compression-type zstd --chroot-squashfs-compression-level 15
         else
             install -D -m 755 /src/iso-builder/run-fixture-demo.sh config/includes.chroot/usr/local/lib/aipe/run-fixture-demo
