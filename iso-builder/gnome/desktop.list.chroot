@@ -29,6 +29,7 @@ gnome-control-center
 gnome-disk-utility
 gnome-keyring
 gnome-session
+gnome-session-xsession
 gnome-settings-daemon
 gnome-shell
 gnome-shell-extension-dashtodock
