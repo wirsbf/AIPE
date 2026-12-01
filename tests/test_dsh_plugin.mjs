@@ -23,15 +23,21 @@ const mockCtx = {
   },
 }
 
-// Verify skills.mjs
+// Verify skills.mjs against upstream @deepseek-ai/dsh-skill validateDefinition contract
 const { registerAipeSkills } = await import(join(toolDir, 'skills.mjs'))
 registerAipeSkills(mockCtx)
 assert.equal(registeredSkills.length, 7)
 for (const s of registeredSkills) {
-  assert.equal(s.modelInvocable, true)
-  assert.equal(s.userInvocable, true)
-  const content = await s.load()
-  assert.ok(content.includes(s.name))
+  assert.match(s.name, /^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+  assert.equal(typeof s.description, 'string')
+  assert.ok(s.description.length > 0)
+  assert.equal(typeof s.source, 'string')
+  assert.ok(s.source.length > 0)
+  assert.equal(s.invocation?.modelInvocable, true)
+  assert.equal(s.invocation?.userInvocable, true)
+  assert.equal(typeof s.content, 'string')
+  assert.ok(s.content.includes(s.name))
+  assert.equal('load' in s, false)
 }
 
 // Verify rescue-tools.mjs without needing external @deepseek-ai/dsh-tools package

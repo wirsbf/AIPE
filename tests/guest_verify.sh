@@ -126,7 +126,26 @@ const dshPkg = JSON.parse(fs.readFileSync(path.join(base, "dsh/node_modules/@dee
 for (const dep of ["@aipe/dsh-repair", "dsh-ccsub"]) {
   if (!dshPkg.dependencies?.[dep]) throw new Error("Missing bundled plugin dependency in @deepseek-ai/dsh/package.json: " + dep);
 }
-console.log("DSH_BUNDLED_REPAIR_PLUGINS_IN_ASAR_OK");
+(async () => {
+  const { default: SkillService } = await import("file://" + path.join(base, "dsh/node_modules/@deepseek-ai/dsh-skill/lib/index.js"));
+  const { registerAipeSkills } = await import("file://" + path.join(base, "dsh/node_modules/@aipe/dsh-repair-tool/skills.mjs"));
+  const { Context } = await import("file://" + path.join(base, "dsh/node_modules/@deepseek-ai/cordis/lib/index.js"));
+  const rootCtx = new Context();
+  await rootCtx.plugin(SkillService);
+  registerAipeSkills(rootCtx);
+  const loaded = await Promise.all([
+    "hardware-triage", "linux-boot-repair", "windows-boot-rescue",
+    "data-salvage", "encrypted-volume", "network-rescue", "unattended-deploy"
+  ].map(name => rootCtx.skills.get(name)));
+  for (const def of loaded) {
+    if (!def || typeof def.source !== "string" || typeof def.content !== "string") {
+      throw new Error("Skill failed upstream SkillRegistry validation: " + JSON.stringify(def));
+    }
+  }
+  console.log("DSH_SKILLS_REGISTRY_ALL_7_OK");
+  await rootCtx.fiber.dispose();
+  console.log("DSH_BUNDLED_REPAIR_PLUGINS_IN_ASAR_OK");
+})().catch(err => { console.error(err); process.exit(1); });
 '
 test -f /etc/gai.conf
 grep -q 'NODE_OPTIONS=.*ipv4first' /etc/environment.d/50-aipe-path.conf

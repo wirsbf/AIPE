@@ -20,10 +20,16 @@ const cases = new Map([
 const root = join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'aipe')
 
 async function checkImage(reference) {
-  const path = fixtures.has(reference) ? `/run/aipe-fixtures/${reference}-fixture.qcow2` : reference
+  const isFixture = fixtures.has(reference)
+  const path = isFixture ? `/run/aipe-fixtures/${reference}-fixture.qcow2` : reference
   if (!isAbsolute(path) || !path.endsWith('.qcow2')) throw new Error('请输入独立 QCOW2 文件的绝对路径')
   const info = await lstat(path).catch(error => {
-    if (error.code === 'ENOENT') throw new Error(`找不到镜像 ${path}`)
+    if (error.code === 'ENOENT') {
+      if (isFixture) {
+        throw new Error(`演练样本镜像 ${path} 未挂载（仅在附带 aipe_fixtures 的 QEMU 工作台预览下提供）；当前环境请先用 hardware_triage 查看真实设备，或传入用户磁盘/QCOW2 的绝对路径`)
+      }
+      throw new Error(`找不到镜像 ${path}`)
+    }
     throw error
   })
   if (!info.isFile()) throw new Error('镜像必须是普通 QCOW2 文件')
@@ -73,7 +79,7 @@ const inspect = defineTool({
   name: 'inspect_linux_boot_failure',
   description: '启动只读 QCOW2 的独立增量盘，采集串口、fstab、GRUB 启动条目和磁盘标识。调用前须向用户说明检查内容。',
   parameters: {
-    image: { type: 'string', required: true, description: '用户选定的独立 QCOW2 绝对路径。预览环境也接受样本名 fstab、grub、initramfs。' },
+    image: { type: 'string', required: true, description: '用户选定的独立 QCOW2 绝对路径；仅当 /run/aipe-fixtures 已挂载时接受样本名 fstab、grub、initramfs。' },
   },
   output: output(true),
   async execute({ image }, { signal }) {

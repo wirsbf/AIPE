@@ -14,7 +14,7 @@ const SKILLS = [
     name: 'linux-boot-repair',
     description: 'Linux 启动故障诊断与 CoW 增量盘试修（fstab、GRUB、initramfs，支持单盘与多分区）。',
     content: `# linux-boot-repair
-1. 告知用户即将只读采集目标镜像/磁盘的启动日志、fstab、GRUB 与分区标识，并调用 \`inspect_linux_boot_failure\`。
+1. 告知用户即将只读采集目标镜像/磁盘的启动日志、fstab、GRUB 与分区标识；先结合 \`hardware_triage\` 确认 \`admission.fixturesMounted\` 与可用块设备，仅在 \`fixturesMounted === true\` 时可使用样本名 \`fstab\`/\`grub\`/\`initramfs\`，否则传入用户指定的真实镜像或块设备绝对路径，再调用 \`inspect_linux_boot_failure\`。
 2. 依据真实串口报错与配置决定策略（禁止按文件名猜测）。
 3. 告知用户将在独立增量盘试修（不修改原盘），调用 \`verify_linux_boot_repair\` 验证二次启动及基础盘 SHA-256。
 4. 若需落盘真实物理磁盘，必须先告知改动 diff、影响与备份路径，再调用 \`commit_physical_repair\` 触发审批弹窗。`,
@@ -33,7 +33,7 @@ const SKILLS = [
     description: '针对 SMART 告警盘、坏道盘或误删数据的安全只读抢救与 ddrescue 镜像规划。',
     content: `# data-salvage
 1. 发现坏道、SMART 告警或用户以抢救数据为首要目标时，严禁对源盘执行写修复或频繁扫描。
-2. 告知用户目的后调用 \`plan_data_salvage\` 校验目标存储剩余空间。
+2. 先参考 \`hardware_triage\` 返回的 \`admission.workspaceStorage\` 与 \`admission.writableDestinations\`；Live 根分区为内存 \`tmpfs\` 叠加层，切勿将大镜像写回 \`$HOME\` 或 \`/tmp\`，必须选择外接可写数据盘挂载点作为 \`destinationDir\`，再调用 \`plan_data_salvage\` 校验剩余空间。
 3. 说明拷贝规模与耗时后，引导用户在只读源盘前提下执行安全镜像抢救或推荐 PE 维护工具中的 ddrescue / TestDisk / PhotoRec。`,
   },
   {
@@ -56,7 +56,7 @@ const SKILLS = [
     content: `# unattended-deploy
 1. 先用 \`inspect_installation_iso\` 检查本地 ISO 布局；Windows 如缺版本索引可用 \`list_windows_install_editions\`。
 2. 密码与产品密钥仅传递用户指定的本地文件绝对路径。
-3. 说明目标目录与磁盘空间占用后调用 \`start_vm_installation\`，并用 \`observe_vm_installation\` 跟进真实来宾完成信号。`,
+3. 先核对 \`hardware_triage\` 的 \`admission.workspaceStorage\` 与 \`admission.writableDestinations\`：Live \`$HOME\` 位于内存 \`tmpfs\`（通常仅 ~2 GiB 可用），创建虚拟磁盘与安装输出 \`output\` 须放在容量充足的外部可写挂载盘（否则建议仅小容量测试或先挂载外接数据盘）；说明占用后调用 \`start_vm_installation\`，并用 \`observe_vm_installation\` 跟进真实来宾完成信号。`,
   },
 ]
 
@@ -68,9 +68,12 @@ export function registerAipeSkills(ctx) {
     disposers.push(skills.register({
       name: item.name,
       description: item.description,
-      modelInvocable: true,
-      userInvocable: true,
-      load: async () => item.content,
+      source: 'bundled',
+      invocation: {
+        modelInvocable: true,
+        userInvocable: true,
+      },
+      content: item.content,
     }))
   }
   return disposers

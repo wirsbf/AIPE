@@ -23,7 +23,17 @@ def detect_loopback_proxy_port() -> int | None:
     return None
 
 
-def launch(iso, fixtures, output, firmware, *, usb_boot=False, network=False, display="sdl"):
+def default_ram_mib() -> int:
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return 8192 if (int(line.split()[1]) // 1024) >= 16384 else 6144
+    except OSError:
+        pass
+    return 6144
+
+
+def launch(iso, fixtures, output, firmware, *, usb_boot=False, network=False, display="sdl", memory_mib=6144):
     if not iso.is_file():
         raise ValueError("Expected the GNOME Live ISO file")
     for image in fixtures.values():
@@ -59,7 +69,7 @@ def launch(iso, fixtures, output, firmware, *, usb_boot=False, network=False, di
             nic_arg += f",guestfwd=tcp:10.0.2.100:{proxy_port}-tcp:127.0.0.1:{proxy_port}"
     command = [
         "qemu-system-x86_64", "-name", "AIPE GNOME Live - DeepSeek Harness",
-        "-machine", "q35", "-accel", "kvm", "-cpu", "host", "-m", "6144", "-smp", "4",
+        "-machine", "q35", "-accel", "kvm", "-cpu", "host", "-m", str(memory_mib), "-smp", "4",
         "-vga", "none", "-device", "virtio-vga,xres=1920,yres=1080",
         "-display", display_arg, "-device", "qemu-xhci", "-device", "usb-tablet",
         "-serial", f"file:{output / 'live.log'}", "-monitor", "none",
@@ -88,6 +98,7 @@ def main():
     parser.add_argument("--usb-boot", action="store_true", help="Boot the ISO from a read-only virtual USB drive")
     parser.add_argument("--network", action="store_true", help="Enable outbound networking through QEMU NAT")
     parser.add_argument("--display", choices=("sdl", "gtk", "none"), default="sdl", help="QEMU display backend")
+    parser.add_argument("--memory", type=int, default=default_ram_mib(), help="Preview VM RAM in MiB")
     args = parser.parse_args()
     try:
         firmware = ovmf_firmware() if args.ovmf_dir is None else (
@@ -98,7 +109,7 @@ def main():
         if args.initramfs:
             fixtures["initramfs"] = args.initramfs.resolve()
         launch(args.iso.resolve(), fixtures, args.output.resolve(), firmware,
-               usb_boot=args.usb_boot, network=args.network, display=args.display)
+               usb_boot=args.usb_boot, network=args.network, display=args.display, memory_mib=args.memory)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"GNOME Live preview failed: {error}\n")
 

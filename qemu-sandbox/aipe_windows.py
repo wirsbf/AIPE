@@ -149,9 +149,10 @@ def run_windows_sandbox_boot(
         return {
             "jobId": job_id,
             "sandboxMode": "static_only",
-            "reason": "Host lacks KVM or >=4096 MiB free RAM for Windows QEMU sandbox",
+            "reason": "Host lacks KVM or >=3072 MiB free RAM for Windows QEMU sandbox",
             "admission": adm,
         }
+    guest_ram_mib = int(adm.get("windowsGuestRamMib") or 4096)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     base_hash = sha256_file(base) if base.is_file() else None
@@ -196,7 +197,7 @@ def run_windows_sandbox_boot(
         "qemu-system-x86_64",
         "-machine", "q35,accel=kvm,smm=on",
         "-cpu", "host,hv_relaxed,hv_spinlocks=0x1fff,hv_vapic,hv_time",
-        "-m", "4096", "-smp", "4",
+        "-m", str(guest_ram_mib), "-smp", "4",
         "-display", "none", "-vga", "none", "-device", "VGA,vgamem_mb=64",
         "-net", "none", "-no-reboot",
         "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
@@ -240,6 +241,7 @@ def run_windows_sandbox_boot(
     return {
         "jobId": job_id,
         "sandboxMode": "qemu_cow",
+        "guestRamMib": guest_ram_mib,
         "overlay": str(overlay),
         "screenPath": str(ppm_path) if ppm_path.is_file() else None,
         "patchesApplied": patches,

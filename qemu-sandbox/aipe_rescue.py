@@ -102,19 +102,101 @@ def sha256_file(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def available_ram_mib() -> int:
+WINDOWS_MIN_AVAILABLE_RAM_MIB = 3072
+WINDOWS_RECOMMENDED_AVAILABLE_RAM_MIB = 4608
+BLOCK_WRITABLE_FSTYPES = {"ext4", "ext3", "ext2", "xfs", "btrfs", "vfat", "exfat", "ntfs", "ntfs3", "fuseblk"}
+
+
+def _meminfo_mib(field: str) -> int:
     try:
         for line in Path("/proc/meminfo").read_text().splitlines():
-            if line.startswith("MemAvailable:"):
+            if line.startswith(f"{field}:"):
                 return int(line.split()[1]) // 1024
     except OSError:
         pass
     return 0
 
 
+def available_ram_mib() -> int:
+    return _meminfo_mib("MemAvailable")
+
+
+def total_ram_mib() -> int:
+    return _meminfo_mib("MemTotal")
+
+
+def workspace_storage_status() -> dict:
+    """Report free space and backing filesystem for the active user workspace."""
+    probe = Path.home()
+    try:
+        st = os.statvfs(probe)
+        total_mib = (st.f_blocks * st.f_frsize) // (1024 * 1024)
+        free_mib = (st.f_bavail * st.f_frsize) // (1024 * 1024)
+    except OSError:
+        total_mib = 0
+        free_mib = 0
+    fstype = "unknown"
+    best_len = -1
+    try:
+        target = str(probe.resolve())
+        for line in Path("/proc/mounts").read_text().splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            mp = parts[1].replace("\\040", " ")
+            if target == mp or (mp == "/" and target.startswith("/")) or target.startswith(mp.rstrip("/") + "/"):
+                if len(mp) > best_len:
+                    best_len = len(mp)
+                    fstype = parts[2]
+    except OSError:
+        pass
+    is_ram = fstype in {"tmpfs", "overlay", "ramfs"}
+    return {
+        "path": str(probe),
+        "fstype": fstype,
+        "isRamOverlay": is_ram,
+        "totalMib": total_mib,
+        "freeMib": free_mib,
+    }
+
+
+def writable_destinations() -> list[dict]:
+    """List external/writable block-backed mount points suitable for salvage or VM images."""
+    results = []
+    seen = set()
+    try:
+        for line in Path("/proc/mounts").read_text().splitlines():
+            parts = line.split()
+            if len(parts) < 4:
+                continue
+            dev, mp, fstype, opts = parts[0], parts[1].replace("\\040", " "), parts[2], parts[3].split(",")
+            if fstype not in BLOCK_WRITABLE_FSTYPES or "rw" not in opts:
+                continue
+            if mp in {"/", "/boot", "/boot/efi"} or mp.startswith(("/run/live", "/sys", "/proc", "/dev", "/snap")):
+                continue
+            if mp in seen:
+                continue
+            seen.add(mp)
+            try:
+                st = os.statvfs(mp)
+                results.append({
+                    "device": dev,
+                    "mountPoint": mp,
+                    "fstype": fstype,
+                    "freeMib": (st.f_bavail * st.f_frsize) // (1024 * 1024),
+                    "totalMib": (st.f_blocks * st.f_frsize) // (1024 * 1024),
+                })
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return results
+
+
 def admission_status() -> dict:
-    """Check host RAM, KVM, OVMF, swtpm, tesseract, and network tethering readiness."""
+    """Check host RAM, KVM, OVMF, swtpm, tesseract, storage, and network readiness."""
     ram_mib = available_ram_mib()
+    total_mib = total_ram_mib()
     kvm = Path("/dev/kvm").exists() and os.access("/dev/kvm", os.R_OK | os.W_OK)
     ovmf_code = next(
         (p for p in ("/usr/share/OVMF/OVMF_CODE_4M.fd", "/usr/share/edk2/x64/OVMF_CODE.4m.fd") if Path(p).is_file()),
@@ -128,7 +210,11 @@ def admission_status() -> dict:
         (p for p in ("/usr/share/OVMF/OVMF_VARS_4M.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd") if Path(p).is_file()),
         None,
     )
+    win_guest_ram = 4096 if ram_mib >= WINDOWS_RECOMMENDED_AVAILABLE_RAM_MIB else (3072 if ram_mib >= WINDOWS_MIN_AVAILABLE_RAM_MIB else 0)
+    fixtures_dir = Path("/run/aipe-fixtures")
+    fixtures_mounted = fixtures_dir.is_dir() and any(fixtures_dir.glob("*.qcow2"))
     return {
+        "totalRamMib": total_mib,
         "availableRamMib": ram_mib,
         "kvmAvailable": kvm,
         "ovmfCode": ovmf_code,
@@ -142,7 +228,11 @@ def admission_status() -> dict:
         "cryptsetupAvailable": shutil.which("cryptsetup") is not None,
         "ddrescueAvailable": shutil.which("ddrescue") is not None,
         "linuxSandboxEligible": kvm and ram_mib >= 1536 and ovmf_code is not None,
-        "windowsSandboxEligible": kvm and ram_mib >= 4096 and ovmf_code is not None,
+        "windowsSandboxEligible": kvm and ram_mib >= WINDOWS_MIN_AVAILABLE_RAM_MIB and ovmf_code is not None,
+        "windowsGuestRamMib": win_guest_ram,
+        "fixturesMounted": fixtures_mounted,
+        "workspaceStorage": workspace_storage_status(),
+        "writableDestinations": writable_destinations(),
     }
 
 
@@ -506,13 +596,16 @@ def cmd_inspect_windows(args) -> int:
         "target": str(target),
         "admission": adm,
         "sandboxEligible": adm["windowsSandboxEligible"],
+        "sandboxGuestRamMib": adm["windowsGuestRamMib"],
         "sandboxMode": "qemu_cow" if adm["windowsSandboxEligible"] else "static_only",
         "ineligibleReasons": [],
     }
     if not adm["kvmAvailable"]:
         report["ineligibleReasons"].append("KVM (/dev/kvm) unavailable; skipping Windows TCG boot")
-    if adm["availableRamMib"] < 4096:
-        report["ineligibleReasons"].append(f"Available RAM {adm['availableRamMib']} MiB < 4096 MiB")
+    if adm["availableRamMib"] < WINDOWS_MIN_AVAILABLE_RAM_MIB:
+        report["ineligibleReasons"].append(
+            f"Available RAM {adm['availableRamMib']} MiB < {WINDOWS_MIN_AVAILABLE_RAM_MIB} MiB"
+        )
 
     if (target.is_file() or target.is_block_device()) and shutil.which("guestfish"):
         probe = inspect_os_via_guestfish(target)

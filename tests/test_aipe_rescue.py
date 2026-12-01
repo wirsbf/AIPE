@@ -134,6 +134,14 @@ class AipeRescueTests(unittest.TestCase):
             self.assertTrue(Path(rep_out["markdown"]).is_file())
             self.assertTrue(Path(rep_out["json"]).is_file())
 
+    def test_admission_reports_ram_storage_and_fixtures(self):
+        adm = rescue.admission_status()
+        self.assertGreater(adm["totalRamMib"], 0)
+        self.assertIn("windowsGuestRamMib", adm)
+        self.assertIsInstance(adm["fixturesMounted"], bool)
+        self.assertIsInstance(adm["workspaceStorage"]["isRamOverlay"], bool)
+        self.assertIsInstance(adm["writableDestinations"], list)
+
 
 if __name__ == "__main__":
     unittest.main()
