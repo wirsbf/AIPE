@@ -122,12 +122,34 @@ const aipeProfile = fs.readFileSync("/opt/aipe/deepseek-harness/aipe-profile.jso
 if (!aipeProfile.includes("dsh-ccsub")) throw new Error("Missing dsh-ccsub in aipe-profile.json");
 const mainJs = fs.readFileSync(path.join(base, "lib/main.js"), "utf8");
 console.log("MAIN_JS_TAIL:\n" + mainJs.slice(-5000));
+const dshPkg = JSON.parse(fs.readFileSync(path.join(base, "dsh/node_modules/@deepseek-ai/dsh/package.json"), "utf8"));
+for (const dep of ["@aipe/dsh-repair", "dsh-ccsub"]) {
+  if (!dshPkg.dependencies?.[dep]) throw new Error("Missing bundled plugin dependency in @deepseek-ai/dsh/package.json: " + dep);
+}
 console.log("DSH_BUNDLED_REPAIR_PLUGINS_IN_ASAR_OK");
 '
 test -f /etc/gai.conf
 grep -q 'NODE_OPTIONS=.*ipv4first' /etc/environment.d/50-aipe-path.conf
-grep -q 'XDG_DOCUMENTS_DIR' /etc/skel/.config/user-dirs.dirs
+grep -Fq 'XDG_DOCUMENTS_DIR="$HOME/Documents"' /etc/skel/.config/user-dirs.dirs
 dsh --help 2>&1 | head -n 15 || true
+mkdir -p "$HOME/.dsh/profiles/e2e-check"
+cp /opt/aipe/deepseek-harness/aipe-profile.json "$HOME/.dsh/profiles/e2e-check/package.json"
+dsh --profile e2e-check --host 127.0.0.1 --port 14569 --no-open >/tmp/dsh_e2e_check.log 2>&1 &
+DSH_CHECK_PID=$!
+for _ in $(seq 1 20); do
+  if grep -q "dsh web:" /tmp/dsh_e2e_check.log 2>/dev/null; then break; fi
+  sleep 0.5
+done
+cat /tmp/dsh_e2e_check.log
+if grep -E "did not activate|ModuleNotFoundError|Cannot find package" /tmp/dsh_e2e_check.log; then
+  kill "$DSH_CHECK_PID" 2>/dev/null || true
+  exit 1
+fi
+ccsub_code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:14569/plugins/dsh-ccsub/status || echo 000)
+kill "$DSH_CHECK_PID" 2>/dev/null || true
+wait "$DSH_CHECK_PID" 2>/dev/null || true
+test "$ccsub_code" = "200" -o "$ccsub_code" = "401"
+rm -rf "$HOME/.dsh/profiles/e2e-check" /tmp/dsh_e2e_check.log
 python3 - <<'PY'
 import importlib.machinery, importlib.util
 loader = importlib.machinery.SourceFileLoader("wb", "/usr/local/bin/aipe-workbuddy")

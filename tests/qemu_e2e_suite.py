@@ -368,7 +368,14 @@ def run_safe_graphics_test(iso: Path, artifacts: Path) -> None:
         vm = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err_fh)
         try:
             wait_for_qmp(qmp_sock, timeout=30, stderr_log=stderr_log)
-            time.sleep(5.8)
+            grub_probe = artifacts / "08a_safe_graphics_grub_wait.png"
+            deadline = time.monotonic() + 18.0
+            while time.monotonic() < deadline:
+                time.sleep(0.5)
+                capture_png(qmp_sock, grub_probe)
+                if grub_probe.stat().st_size > 25_000:
+                    break
+            time.sleep(0.5)
             # 4th entry (index 3): AIPE Safe Graphics (nomodeset)
             for _ in range(3):
                 qmp_send_keys(qmp_sock, ["down"])

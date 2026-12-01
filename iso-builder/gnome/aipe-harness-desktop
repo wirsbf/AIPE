@@ -14,7 +14,7 @@ if [ ! -f "$profile/package.json" ]; then
     )
 fi
 . /usr/local/lib/aipe/session-keyring.sh
-if [ ! -f "$HOME/.config/user-dirs.dirs" ]; then
+if [ ! -f "$HOME/.config/user-dirs.dirs" ] || grep -q '"/root/' "$HOME/.config/user-dirs.dirs" 2>/dev/null; then
     mkdir -p -- "$HOME/.config"
     printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$HOME/.config/user-dirs.dirs"
 fi

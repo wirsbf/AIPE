@@ -122,9 +122,8 @@ NODE_USE_ENV_PROXY=1
 EOF
             mkdir -p "$root/etc/skel/.config" "$root/etc/skel/Documents/deepseek-harness/default-workspace"
             chmod 755 "$root/etc/skel/.config"
-            install -D -m 644 /dev/stdin "$root/etc/skel/.config/user-dirs.dirs" <<'EOF'
-XDG_DOCUMENTS_DIR="$HOME/Documents"
-EOF
+            printf "%s\n" "XDG_DOCUMENTS_DIR=\"\$HOME/Documents\"" > "$root/etc/skel/.config/user-dirs.dirs"
+            chmod 644 "$root/etc/skel/.config/user-dirs.dirs"
             tar -xJf "$gnome/desktop-profile.tar.xz" -C "$root/"
             if [ -f "$root/usr/share/icons/Colloid/apps/scalable/deepseek.svg" ] && [ -d "$root/usr/share/icons/AIPE-Live/scalable/apps" ]; then
                 install -D -m 644 "$root/usr/share/icons/Colloid/apps/scalable/deepseek.svg" \
