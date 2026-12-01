@@ -107,11 +107,23 @@ docker run --rm --privileged "$@" \
             install -D -m 644 "$gnome/initramfs-modules" "$root/etc/initramfs-tools/modules"
             mkdir -p "$root/usr/share/plymouth/themes"
             cp -a "$gnome/plymouth/aipe-twilight" "$root/usr/share/plymouth/themes/"
+            install -D -m 644 /dev/stdin "$root/etc/gai.conf" <<'EOF'
+precedence ::ffff:0:0/96  100
+EOF
             install -D -m 755 /dev/stdin "$root/etc/profile.d/aipe-path.sh" <<'EOF'
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export NODE_OPTIONS="--dns-result-order=ipv4first"
+export NODE_USE_ENV_PROXY=1
 EOF
             install -D -m 644 /dev/stdin "$root/etc/environment.d/50-aipe-path.conf" <<'EOF'
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+NODE_OPTIONS=--dns-result-order=ipv4first
+NODE_USE_ENV_PROXY=1
+EOF
+            mkdir -p "$root/etc/skel/.config" "$root/etc/skel/Documents/deepseek-harness/default-workspace"
+            chmod 755 "$root/etc/skel/.config"
+            install -D -m 644 /dev/stdin "$root/etc/skel/.config/user-dirs.dirs" <<'EOF'
+XDG_DOCUMENTS_DIR="$HOME/Documents"
 EOF
             tar -xJf "$gnome/desktop-profile.tar.xz" -C "$root/"
             if [ -f "$root/usr/share/icons/Colloid/apps/scalable/deepseek.svg" ] && [ -d "$root/usr/share/icons/AIPE-Live/scalable/apps" ]; then

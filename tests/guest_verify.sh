@@ -100,26 +100,33 @@ const fs = require("fs");
 const path = require("path");
 const base = "/opt/aipe/deepseek-harness/resources/app.asar";
 console.log("APP_PACKAGE_JSON:", fs.readFileSync(path.join(base, "package.json"), "utf8").trim());
-for (const sub of ["dsh/node_modules/@aipe/dsh-repair", "dsh/node_modules/@aipe/dsh-repair-tool"]) {
+for (const sub of ["dsh/node_modules/@aipe/dsh-repair", "dsh/node_modules/@aipe/dsh-repair-tool", "dsh/node_modules/dsh-ccsub"]) {
   const full = path.join(base, sub);
   console.log("DIR:", sub, fs.readdirSync(full));
 }
 const patchYml = fs.readFileSync(path.join(base, "dsh/node_modules/@aipe/dsh-repair/cordis.patch.yml"), "utf8");
-for (const k of ["tool-skill", "dsh-repair-tool", "preset-repair"]) {
+for (const k of ["aipe-repair-ui", "tool-skill", "dsh-repair-tool", "preset-repair"]) {
   if (!patchYml.includes(k)) throw new Error("Missing in cordis.patch.yml: " + k);
 }
 const toolsMjs = fs.readFileSync(path.join(base, "dsh/node_modules/@aipe/dsh-repair-tool/rescue-tools.mjs"), "utf8");
-for (const t of ["hardware_triage", "inspect_windows_boot", "commit_physical_repair", "aipe-rescue", "tools/pre-execute"]) {
+for (const t of ["hardware_triage", "inspect_windows_boot", "commit_physical_repair", "aipe-rescue", "tools/pre-execute", "additionalProperties: true"]) {
   if (!toolsMjs.includes(t)) throw new Error("Missing in rescue-tools.mjs: " + t);
 }
-const clientJs = fs.readFileSync(path.join(base, "dsh/node_modules/@aipe/dsh-repair-tool/client.js"), "utf8");
+const clientJs = fs.readFileSync(path.join(base, "dsh/node_modules/@aipe/dsh-repair/client.js"), "utf8");
 for (const s of ["tool.call.toolview", "sidebar.right.pane.tab", "shell.overlay"]) {
   if (!clientJs.includes(s)) throw new Error("Missing in client.js: " + s);
 }
+const welcomeJs = fs.readFileSync(path.join(base, "lib/welcome/welcome.js"), "utf8");
+if (!welcomeJs.includes("skip-entry")) throw new Error("Missing skip-entry in lib/welcome/welcome.js");
+const aipeProfile = fs.readFileSync("/opt/aipe/deepseek-harness/aipe-profile.json", "utf8");
+if (!aipeProfile.includes("dsh-ccsub")) throw new Error("Missing dsh-ccsub in aipe-profile.json");
 const mainJs = fs.readFileSync(path.join(base, "lib/main.js"), "utf8");
 console.log("MAIN_JS_TAIL:\n" + mainJs.slice(-5000));
 console.log("DSH_BUNDLED_REPAIR_PLUGINS_IN_ASAR_OK");
 '
+test -f /etc/gai.conf
+grep -q 'NODE_OPTIONS=.*ipv4first' /etc/environment.d/50-aipe-path.conf
+grep -q 'XDG_DOCUMENTS_DIR' /etc/skel/.config/user-dirs.dirs
 dsh --help 2>&1 | head -n 15 || true
 python3 - <<'PY'
 import importlib.machinery, importlib.util

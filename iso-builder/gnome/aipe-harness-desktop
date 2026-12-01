@@ -14,6 +14,11 @@ if [ ! -f "$profile/package.json" ]; then
     )
 fi
 . /usr/local/lib/aipe/session-keyring.sh
+if [ ! -f "$HOME/.config/user-dirs.dirs" ]; then
+    mkdir -p -- "$HOME/.config"
+    printf 'XDG_DOCUMENTS_DIR="$HOME/Documents"\n' > "$HOME/.config/user-dirs.dirs"
+fi
+mkdir -p -- "$HOME/Documents/deepseek-harness/default-workspace"
 export CHROME_DESKTOP=deepseek-harness.desktop
 export GIO_LAUNCHED_DESKTOP_FILE=/usr/share/applications/deepseek-harness.desktop
 exec "$runtime/deepseek-harness" --name=deepseek-harness --class=deepseek-harness "$@"

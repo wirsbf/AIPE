@@ -33,7 +33,13 @@ RUN git apply /tmp/aipe-harness/linux-x64.patch \
 COPY deepseek-harness/package-linux.sh /tmp/aipe-harness/
 COPY deepseek-harness/repair-bundle/ /tmp/aipe-harness/plugins/dsh-repair/
 COPY deepseek-harness/repair-tool/ /tmp/aipe-harness/plugins/dsh-repair-tool/
-RUN sh /tmp/aipe-harness/package-linux.sh
+RUN cp /tmp/aipe-harness/plugins/dsh-repair-tool/client.js /tmp/aipe-harness/plugins/dsh-repair/client.js \
+    && curl -fsSL --retry 3 https://github.com/wirsbf/dsh-ccsub/releases/download/v0.2.13/dsh-ccsub-0.2.13.tgz -o /tmp/dsh-ccsub.tgz \
+    && echo 'd1f2f551b5534dbd3c6bb97d89be05f6b2bce2b95c51b511c572181574c984dc  /tmp/dsh-ccsub.tgz' | sha256sum -c - \
+    && mkdir -p /tmp/aipe-harness/ccsub \
+    && tar -xzf /tmp/dsh-ccsub.tgz -C /tmp/aipe-harness/ccsub --strip-components=1 \
+    && rm -f /tmp/dsh-ccsub.tgz \
+    && sh /tmp/aipe-harness/package-linux.sh
 
 FROM console AS gnome
 COPY --from=harness-desktop /harness/apps/desktop/.desktop-build/targets/linux-x64/unsigned-artifacts/linux-unpacked/ /opt/aipe/deepseek-harness/

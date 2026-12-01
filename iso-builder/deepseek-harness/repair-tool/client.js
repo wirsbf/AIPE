@@ -1,6 +1,6 @@
 /** AIPE DSH Client Plugin: tool call visualizers, live telemetry sidebar tab, and safety badge. */
 window.__ModuleLoader__.load({
-  id: '@aipe/dsh-repair-tool',
+  id: '@aipe/dsh-repair',
   meta() {
     return {
       stylesheets: {
@@ -71,8 +71,8 @@ window.__ModuleLoader__.load({
         }))
 
         const renderToolView = (toolName) => (props) => {
-          const { phase, block, useDisclosure, t } = props
-          const [open, toggle] = useDisclosure ? useDisclosure(false) : React.useState(false)
+          const { phase, block, t = (key) => key } = props
+          const [open, setOpen] = React.useState(false)
           const isError = phase === 'result' && Boolean(block?.isError || block?.error)
           const statusLabel = phase === 'preparing'
             ? t('stagePreparing')
@@ -93,7 +93,7 @@ window.__ModuleLoader__.load({
               'div',
               {
                 'data-aipe-tool-header': '',
-                onClick: () => (typeof toggle === 'function' ? toggle(!open) : null),
+                onClick: () => setOpen((prev) => !prev),
               },
               React.createElement('span', null, `${TOOL_LABELS[toolName] || toolName}${summaryHint ? ` · ${summaryHint}` : ''}`),
               React.createElement('span', null, statusLabel),
@@ -114,15 +114,23 @@ window.__ModuleLoader__.load({
           }
         })
 
-        const sidebarRightTabs = ctx.get?.('sidebarRightTabs') ?? ctx.sidebarRightTabs
-        if (sidebarRightTabs && typeof sidebarRightTabs.register === 'function') {
-          ctx.effect(() => sidebarRightTabs.register({
+        const registerRightTab = (svc) => {
+          if (!svc || typeof svc.register !== 'function') return () => {}
+          return svc.register({
             id: TAB_ID,
             kind: 'aipe-rescue-status',
             priority: 'extension',
             title: () => 'AIPE 状态',
             guide: [{ title: 'AIPE 救援状态', description: '查看只读保护与沙盒安全规则' }],
-          }))
+          })
+        }
+        if (typeof ctx.inject === 'function') {
+          ctx.inject(['sidebarRightTabs'], (rctx) => {
+            rctx.effect(() => registerRightTab(rctx.sidebarRightTabs))
+          })
+        } else {
+          const sidebarRightTabs = ctx.get?.('sidebarRightTabs') ?? ctx.sidebarRightTabs
+          ctx.effect(() => registerRightTab(sidebarRightTabs))
         }
 
         ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({

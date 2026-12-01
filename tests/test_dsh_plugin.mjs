@@ -39,10 +39,15 @@ const rescueSrc = (await readFile(join(toolDir, 'rescue-tools.mjs'), 'utf8'))
   .replace("import { defineTool } from '@deepseek-ai/dsh-tools'", 'const defineTool = x => x')
 const modUrl = `data:text/javascript;base64,${Buffer.from(rescueSrc).toString('base64')}`
 const { rescueTools, registerTier2ApprovalGate } = await import(modUrl)
-for (const t of rescueTools) mockCtx.tools.register(t)
+for (const t of [...rescueTools, ...Object.values(registeredTools)]) mockCtx.tools.register(t)
 registerTier2ApprovalGate(mockCtx)
 
 assert.equal(registeredTools.length, 8)
+// Every object schema exported by rescue-tools must explicitly declare additionalProperties
+for (const fileName of ['rescue-tools.mjs', 'verify-repair.mjs', 'install-tools.mjs']) {
+  const src = await readFile(join(toolDir, fileName), 'utf8')
+  assert.equal(/schema:\s*\{\s*type:\s*'object'\s*\}/.test(src), false, `Bare object schema without additionalProperties in ${fileName}`)
+}
 const preExec = listeners.get('tools/pre-execute')
 assert.equal(typeof preExec, 'function')
 
@@ -77,18 +82,25 @@ const sandbox = {
 }
 vm.runInNewContext(clientCode, sandbox)
 assert.ok(loadedClient)
-assert.equal(loadedClient.id, '@aipe/dsh-repair-tool')
+assert.equal(loadedClient.id, '@aipe/dsh-repair')
 assert.ok(loadedClient.meta().stylesheets['style.css'].text().includes('[data-aipe-badge]'))
 
 const slotInjects = []
 const slotRegs = []
 const sidebarTabs = []
 const locales = []
+const injectedDeps = []
 const factoryRes = loadedClient.factory(id => (id === 'react' ? fakeReact : {}))
-factoryRes.apply({
+const clientCtx = {
   effect: fn => fn(),
+  inject: (deps, fn) => {
+    injectedDeps.push(...deps)
+    return fn({
+      effect: fn2 => fn2(),
+      sidebarRightTabs: { register: tab => sidebarTabs.push(tab) },
+    })
+  },
   locale: { register: (ns, dict) => locales.push({ ns, dict }) },
-  sidebarRightTabs: { register: tab => sidebarTabs.push(tab) },
   slots: {
     inject: (name, fn) => {
       slotInjects.push(name)
@@ -101,13 +113,19 @@ factoryRes.apply({
     },
     register: (spec, render) => ({ spec, render }),
   },
-})
+}
+factoryRes.apply(clientCtx)
 
 assert.ok(slotInjects.includes('tool.call.toolview'))
 assert.ok(slotInjects.includes('sidebar.right.pane.tab'))
 assert.ok(slotInjects.includes('shell.overlay'))
+assert.ok(injectedDeps.includes('sidebarRightTabs'))
 assert.equal(sidebarTabs.length, 1)
 assert.equal(locales[0].ns, 'aipeRepair')
-assert.ok(slotRegs.filter(r => r.spec.name === 'tool.call.toolview').length >= 10)
+const toolViews = slotRegs.filter(r => r.spec.name === 'tool.call.toolview')
+assert.ok(toolViews.length >= 10)
+// Regression check: non-iterable useDisclosure object from upstream DSH must not throw TypeError
+const rendered = toolViews[0].render({ phase: 'result', block: { text: 'ok' }, useDisclosure: () => ({ open: false }), t: k => k })
+assert.equal(rendered.tag, 'div')
 
 console.log('DSH_PLUGIN_TESTS_OK')

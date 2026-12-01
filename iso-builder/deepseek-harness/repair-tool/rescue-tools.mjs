@@ -38,7 +38,7 @@ const hardwareTriage = defineTool({
     targets: { type: 'array', items: { type: 'string' }, description: '可选的目标块设备或镜像绝对路径列表；省略时探测本机全部块设备。' },
   },
   output: {
-    schema: { type: 'object' },
+    schema: { type: 'object', additionalProperties: true },
     render: (_args, result) => [{ type: 'text', text: JSON.stringify(result, null, 2) }],
   },
   execute({ targets = [] }, { signal }) {
@@ -53,7 +53,7 @@ const inspectWindows = defineTool({
     target: { type: 'string', required: true, description: '目标磁盘或镜像绝对路径' },
   },
   output: {
-    schema: { type: 'object' },
+    schema: { type: 'object', additionalProperties: true },
     render: (_args, result) => [{ type: 'text', text: JSON.stringify(result, null, 2) }],
   },
   execute({ target }, { signal }) {
@@ -72,7 +72,7 @@ const verifyWindowsSandbox = defineTool({
     waitSeconds: { type: 'integer', description: '等待启动画面秒数，默认 25' },
   },
   output: {
-    schema: { type: 'object' },
+    schema: { type: 'object', additionalProperties: true },
     render: (_args, result) => [{ type: 'text', text: JSON.stringify(result, null, 2) }],
   },
   async execute({ target, bus = 'nvme', strategy, driver, waitSeconds = 25 }, { signal }) {
@@ -116,7 +116,7 @@ const unlockEncrypted = defineTool({
     mountPoint: { type: 'string', required: true, description: '只读挂载目标路径' },
   },
   output: {
-    schema: { type: 'object' },
+    schema: { type: 'object', additionalProperties: true },
     render: (_args, result) => [{ type: 'text', text: JSON.stringify(result, null, 2) }],
   },
   execute({ type, keyfile, device, mountPoint }, { signal }) {
@@ -135,7 +135,7 @@ const commitPhysical = defineTool({
     dryRun: { type: 'boolean', description: '是否仅模拟检查不实际落盘' },
   },
   output: {
-    schema: { type: 'object' },
+    schema: { type: 'object', additionalProperties: true },
     render: (_args, result) => [{ type: 'text', text: JSON.stringify(result, null, 2) }],
   },
   execute({ repairId, manifestPath, backupDir, dryRun = false }, { signal }) {
@@ -156,7 +156,7 @@ const readTelemetry = defineTool({
   description: '只读查询当前后台沙盒或体检任务的实时阶段与进度遥测。',
   parameters: {},
   output: {
-    schema: { type: 'object' },
+    schema: { type: 'object', additionalProperties: true },
     render: (_args, result) => [{ type: 'text', text: JSON.stringify(result, null, 2) }],
   },
   async execute() {

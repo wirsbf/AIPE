@@ -4,6 +4,8 @@
 import argparse
 import json
 from pathlib import Path
+import os
+import re
 import shutil
 import subprocess
 import sys
@@ -12,7 +14,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "qemu-sandbox"))
 from linux_mvp import ovmf_firmware, validate_base
 
 
-def launch(iso, fixtures, output, firmware, *, usb_boot=False, network=False):
+def detect_loopback_proxy_port() -> int | None:
+    for key in ("https_proxy", "http_proxy", "HTTPS_PROXY", "HTTP_PROXY"):
+        val = os.environ.get(key, "").strip()
+        m = re.match(r"^https?://(?:127\.0\.0\.1|localhost):(\d+)/?$", val)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def launch(iso, fixtures, output, firmware, *, usb_boot=False, network=False, display="sdl"):
     if not iso.is_file():
         raise ValueError("Expected the GNOME Live ISO file")
     for image in fixtures.values():
@@ -39,13 +50,20 @@ def launch(iso, fixtures, output, firmware, *, usb_boot=False, network=False):
             "-drive", f"if=none,id=liveiso,media=cdrom,readonly=on,file={escape(iso)}",
             "-device", "ide-cd,drive=liveiso,bus=ide.2,bootindex=1",
         ]
+    display_arg = "gtk,zoom-to-fit=off" if display == "gtk" else display
+    proxy_port = detect_loopback_proxy_port() if network else None
+    nic_arg = "none"
+    if network:
+        nic_arg = "user,model=virtio-net-pci"
+        if proxy_port is not None:
+            nic_arg += f",guestfwd=tcp:10.0.2.100:{proxy_port}-tcp:127.0.0.1:{proxy_port}"
     command = [
         "qemu-system-x86_64", "-name", "AIPE GNOME Live - DeepSeek Harness",
         "-machine", "q35", "-accel", "kvm", "-cpu", "host", "-m", "6144", "-smp", "4",
         "-vga", "none", "-device", "virtio-vga,xres=1920,yres=1080",
-        "-display", "gtk,zoom-to-fit=off", "-device", "qemu-xhci", "-device", "usb-tablet",
+        "-display", display_arg, "-device", "qemu-xhci", "-device", "usb-tablet",
         "-serial", f"file:{output / 'live.log'}", "-monitor", "none",
-        "-nic", "user,model=virtio-net-pci" if network else "none", "-no-reboot",
+        "-nic", nic_arg, "-no-reboot",
         "-drive", f"if=pflash,format=raw,readonly=on,file={escape(code)}",
         "-drive", f"if=pflash,format=raw,file={escape(variables)}",
         *boot_device,
@@ -53,6 +71,8 @@ def launch(iso, fixtures, output, firmware, *, usb_boot=False, network=False):
         "-virtfs", f"local,path={escape(share)},mount_tag=aipe_fixtures,security_model=none,readonly=on",
         "-qmp", f"unix:{output / 'qmp.sock'},server=on,wait=off",
     ]
+    if proxy_port is not None:
+        print(f"Host proxy forwarded inside guest via http://10.0.2.100:{proxy_port}", flush=True)
     print(f"Opening AIPE GNOME Live. Serial log: {output / 'live.log'}", flush=True)
     subprocess.run(command, check=True)
 
@@ -67,6 +87,7 @@ def main():
     parser.add_argument("--initramfs", type=Path, help="Share an initramfs missing-root fixture")
     parser.add_argument("--usb-boot", action="store_true", help="Boot the ISO from a read-only virtual USB drive")
     parser.add_argument("--network", action="store_true", help="Enable outbound networking through QEMU NAT")
+    parser.add_argument("--display", choices=("sdl", "gtk", "none"), default="sdl", help="QEMU display backend")
     args = parser.parse_args()
     try:
         firmware = ovmf_firmware() if args.ovmf_dir is None else (
@@ -77,7 +98,7 @@ def main():
         if args.initramfs:
             fixtures["initramfs"] = args.initramfs.resolve()
         launch(args.iso.resolve(), fixtures, args.output.resolve(), firmware,
-               usb_boot=args.usb_boot, network=args.network)
+               usb_boot=args.usb_boot, network=args.network, display=args.display)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"GNOME Live preview failed: {error}\n")
 

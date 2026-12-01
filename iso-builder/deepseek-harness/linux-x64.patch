@@ -173,13 +173,17 @@ index be3c1081..00698dcb 100644
  const PNPM = join(RUNTIME_ROOT, 'primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
 
  function manifestVersion(path: string, subject: string): string {
-@@ -175,6 +177,10 @@ async function main(): Promise<void> {
+@@ -175,6 +177,14 @@ async function main(): Promise<void> {
        await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'sign:dsh-native', () => signMacOSRuntime(DSH_OUTPUT_ROOT, resolveDesktopAppId(process.env), resolveMacOSSigningEnvironment(process.env), target.arch, cacheDirectory))
        await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'sign:primary-native', () => signMacOSRuntime(join(RUNTIME_ROOT, 'primary-runtime'), resolveDesktopAppId(process.env), resolveMacOSSigningEnvironment(process.env), target.arch, cacheDirectory, 'primary'))
      }
 +    const aipePlugins = process.env.AIPE_HARNESS_PLUGIN_DIR
 +    if (target.platform === 'linux' && aipePlugins !== undefined) {
 +      cpSync(aipePlugins, join(DSH_OUTPUT_ROOT, 'node_modules', '@aipe'), { recursive: true })
++    }
++    const ccsubPlugin = process.env.AIPE_CCSUB_PLUGIN_DIR
++    if (target.platform === 'linux' && ccsubPlugin !== undefined && existsSync(ccsubPlugin)) {
++      cpSync(ccsubPlugin, join(DSH_OUTPUT_ROOT, 'node_modules', 'dsh-ccsub'), { recursive: true })
 +    }
      await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'runtime:manifests', () => prepareRuntimeManifests(DSH_OUTPUT_ROOT))
      await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'runtime:primary-smoke', async () => smokePrimaryRuntime(join(RUNTIME_ROOT, 'primary-runtime')))
@@ -235,3 +239,14 @@ index 61fda9e..83486f5 100644
      ...(platform === 'darwin' ? {
        titleBarStyle: 'hidden',
        trafficLightPosition: { x: 21, y: 21 },
+diff --git a/apps/desktop/src/client/WelcomePage.tsx b/apps/desktop/src/client/WelcomePage.tsx
+--- a/apps/desktop/src/client/WelcomePage.tsx
++++ b/apps/desktop/src/client/WelcomePage.tsx
+@@ -211,6 +211,7 @@
+       <div id="entry-actions" className="actions" hidden={page !== 'entry'}>
+         <button id="sign-in" className="primary" type="button" onClick={() => { void api.analytics?.('auth_page_click', { button_name: 'sign_in' }); void start() }}>{m.welcomeSignIn}</button>
+         <button ref={keyButton} id="api-key" className="secondary" type="button" onClick={() => { void api.analytics?.('auth_page_click', { button_name: 'api-key' }); navigate('key') }}>{m.welcomeApiKey}</button>
++        <button id="skip-entry" className="secondary" type="button" disabled={busy} onClick={() => { void skip() }}>{m.welcomeKeyLater}</button>
+       </div>
+       <div id="key-actions" className="actions" hidden={page !== 'key'}>
+         <button id="save-key" className="primary" type="submit" form="key-form" disabled={busy || draft.trim() === ''}>{m.welcomeKeySave}</button>

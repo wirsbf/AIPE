@@ -4,12 +4,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./verify-repair.mjs",
-    "./client": "./client.js"
-  },
-  "dsh": {
-    "client": {
-      "platform": "web"
-    }
+    ".": "./verify-repair.mjs"
   }
 }
