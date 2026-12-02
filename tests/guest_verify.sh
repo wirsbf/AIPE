@@ -23,6 +23,8 @@ test -f /usr/share/applications/workbuddy.desktop
 test -f /usr/share/applications/deepseek-harness.desktop
 test -x /usr/local/lib/aipe/aipe-usb-persist
 test -f /etc/systemd/system/aipe-usb-persist.service
+grep -q "minimize,maximize,close" /etc/dconf/db/local.d/20-aipe-appearance
+! grep -q -- "--start-fullscreen" /etc/chromium.d/aipe-fullscreen
 ls /usr/share/xsessions/gnome*.desktop >/dev/null
 test -f /usr/share/plymouth/themes/aipe-twilight/aipe-twilight.plymouth
 test -f /usr/share/themes/WhiteSur-Light-pink/index.theme

@@ -19,6 +19,12 @@ custom-theme-shrink=true
 show-trash=true
 show-mounts=true
 
+[org/gnome/desktop/wm/preferences]
+button-layout='appmenu:minimize,maximize,close'
+
+[org/gnome/mutter]
+auto-maximize=false
+
 [org/gnome/shell]
 enabled-extensions=['dash-to-dock@micxgx.gmail.com', 'user-theme@gnome-shell-extensions.gcampax.github.com']
 disable-user-extensions=false
