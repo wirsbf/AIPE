@@ -129,6 +129,10 @@ EOF
                 install -D -m 644 "$root/usr/share/icons/Colloid/apps/scalable/deepseek.svg" \
                     "$root/usr/share/icons/AIPE-Live/scalable/apps/deepseek-harness.svg"
             fi
+            if [ -d "$root/usr/share/icons/AIPE-Live/scalable/apps" ]; then
+                install -D -m 644 "$gnome/workbuddy.svg" \
+                    "$root/usr/share/icons/AIPE-Live/scalable/apps/workbuddy.svg"
+            fi
             install -D -m 644 "$gnome/aipe-fixtures.service" "$root/etc/systemd/system/aipe-fixtures.service"
             mkdir -p "$root/etc/systemd/system/graphical.target.wants"
             ln -s ../aipe-fixtures.service "$root/etc/systemd/system/graphical.target.wants/"
