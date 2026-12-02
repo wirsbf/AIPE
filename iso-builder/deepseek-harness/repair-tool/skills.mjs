@@ -23,10 +23,10 @@ const SKILLS = [
     name: 'windows-boot-rescue',
     description: 'Windows EFI/BCD/蓝屏诊断与防假蓝屏 CoW 沙盒试开机（支持 VMD 临时修补与 OCR）。',
     content: `# windows-boot-rescue
-1. 先向用户说明检查目的，调用 \`inspect_windows_boot\` 检查 EFI、BCD、BitLocker、hiberfil.sys 脏卷及主机 KVM/RAM 准入条件。
-2. 若 \`sandboxEligible\` 为 true，向用户说明将在独立增量盘模拟真机磁盘控制器（NVMe/AHCI）试开机并截屏 OCR，调用 \`verify_windows_boot_sandbox\`。
+1. 先向用户说明检查目的，调用 \`inspect_windows_boot\` 检查 EFI/BIOS 引导、BCD、hiberfil.sys 脏卷、BitLocker、驱动 Start 状态及主机 KVM/RAM 准入条件。
+2. 若 \`sandboxEligible\` 为 true，结合 \`admission.workspaceStorage\` 与 \`writableDestinations\` 确认临时沙盒空间充足后，调用 \`verify_windows_boot_sandbox\`（可传 \`outputDir\`）在独立增量盘模拟真机控制器（NVMe/AHCI）试开机并轮询截屏 OCR。
 3. 若不满足试开机条件（低内存、无 KVM 或 BitLocker 锁死），明确说明原因并降级为静态只读分析或引导 \`encrypted-volume\`。
-4. 真实落盘时剔除仅用于沙盒的临时驱动修补项，通过 \`commit_physical_repair\` 经用户审批执行。`,
+4. 真实落盘时通过 \`commit_physical_repair\` 提交持久项（支持分区内路径及二进制载荷，自动过滤仅用于沙盒的 \`temporaryOverlayOnly\` 驱动项）。`,
   },
   {
     name: 'data-salvage',
@@ -40,8 +40,8 @@ const SKILLS = [
     name: 'encrypted-volume',
     description: 'BitLocker 与 LUKS 加密卷的只读解锁挂载（仅通过本地密钥文件路径，不回显秘密）。',
     content: `# encrypted-volume
-1. 引导用户将恢复密钥或口令保存到本地受限权限文件（chmod 600），绝不要在对话中贴出或索取明文密码。
-2. 说明只读挂载范围后调用 \`unlock_encrypted_volume\`，传入密钥文件路径与目标只读挂载点。`,
+1. 引导用户将恢复密钥、口令或 \`.bek\` 启动密钥放到本地受限权限文件（chmod 600），绝不要在对话中贴出或索取明文密码。
+2. 说明只读挂载范围后调用 \`unlock_encrypted_volume\`，传入密钥文件路径与目标只读挂载点（工具按文件系统自动适配安全只读挂载参数，且不将口令暴露在命令行参数中）。`,
   },
   {
     name: 'network-rescue',

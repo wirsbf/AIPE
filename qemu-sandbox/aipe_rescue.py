@@ -32,9 +32,50 @@ IO_ERROR_PATTERN = re.compile(
 )
 BSOD_STOP_PATTERN = re.compile(
     r"\b(0x[0-9A-Fa-f]{8}|INACCESSIBLE_BOOT_DEVICE|CRITICAL_PROCESS_DIED|BOOT_CONFIG_DATA_ERROR|"
-    r"UNMOUNTABLE_BOOT_VOLUME|SYSTEM_THREAD_EXCEPTION_NOT_HANDLED|BAD_SYSTEM_CONFIG_INFO)\b"
+    r"UNMOUNTABLE_BOOT_VOLUME|SYSTEM_THREAD_EXCEPTION_NOT_HANDLED|BAD_SYSTEM_CONFIG_INFO|"
+    r"CRITICAL_STRUCTURE_CORRUPTION|PAGE_FAULT_IN_NONPAGED_AREA|KERNEL_SECURITY_CHECK_FAILURE|"
+    r"KMODE_EXCEPTION_NOT_HANDLED|DRIVER_IRQL_NOT_LESS_OR_EQUAL|SYSTEM_SERVICE_EXCEPTION|"
+    r"BAD_POOL_CALLER|REGISTRY_ERROR|REGISTRY_FILTER_DRIVER_EXCEPTION|ACPI_BIOS_ERROR|"
+    r"WHEA_UNCORRECTABLE_ERROR|CRITICAL_SERVICE_FAILED)\b"
 )
 DRIVER_SYS_PATTERN = re.compile(r"\b([A-Za-z0-9_.-]+\.sys)\b", re.IGNORECASE)
+WINRE_TEXT_PATTERN = re.compile(
+    r"(Your PC(?:/Device)? needs to be repaired|Automatic Repair|Diagnosing your PC|"
+    r"Startup Repair|Choose an option|Troubleshoot|0xc0000[0-9a-f]{3}|winload\.efi)",
+    re.IGNORECASE,
+)
+BITLOCKER_TEXT_PATTERN = re.compile(
+    r"(BitLocker|Enter (?:the|your) recovery key|recovery key ID)",
+    re.IGNORECASE,
+)
+
+
+def run_bsod_ocr(image_path: Path) -> dict:
+    """Run multi-pass Tesseract OCR on a Windows/Linux console capture and extract diagnostics."""
+    if not shutil.which("tesseract"):
+        raise RuntimeError("tesseract is not installed")
+    img = Path(image_path)
+    if not img.is_file():
+        raise FileNotFoundError(f"OCR image not found: {img}")
+
+    texts: list[str] = []
+    for psm in ("11", "6"):
+        proc = run_cmd(["tesseract", str(img), "stdout", "-l", "eng", "--psm", psm], check=False, timeout=30)
+        if proc.returncode == 0 and proc.stdout.strip():
+            texts.append(proc.stdout.strip())
+            if BSOD_STOP_PATTERN.search(proc.stdout) or DRIVER_SYS_PATTERN.search(proc.stdout):
+                break
+    parsed = parse_bsod_ocr("\n".join(dict.fromkeys(texts)))
+    return {
+        "ok": True,
+        "image": str(img),
+        "text": parsed["rawText"],
+        "stopCodes": parsed["stopCodes"],
+        "failingDrivers": parsed["failingDrivers"],
+        "recoveryDetected": parsed["recoveryDetected"],
+        "bitlockerPromptDetected": parsed["bitlockerPromptDetected"],
+        "engine": "tesseract",
+    }
 BITLOCKER_MAGIC = b"-FVE-FS-"
 LUKS_MAGIC = b"LUKS\xba\xbe"
 
@@ -210,6 +251,8 @@ def admission_status() -> dict:
         (p for p in ("/usr/share/OVMF/OVMF_VARS_4M.fd", "/usr/share/edk2/x64/OVMF_VARS.4m.fd") if Path(p).is_file()),
         None,
     )
+    ovmf_ms_code = "/usr/share/OVMF/OVMF_CODE_4M.ms.fd" if Path("/usr/share/OVMF/OVMF_CODE_4M.ms.fd").is_file() else None
+    ovmf_ms_vars = "/usr/share/OVMF/OVMF_VARS_4M.ms.fd" if Path("/usr/share/OVMF/OVMF_VARS_4M.ms.fd").is_file() else None
     win_guest_ram = 4096 if ram_mib >= WINDOWS_RECOMMENDED_AVAILABLE_RAM_MIB else (3072 if ram_mib >= WINDOWS_MIN_AVAILABLE_RAM_MIB else 0)
     fixtures_dir = Path("/run/aipe-fixtures")
     fixtures_mounted = fixtures_dir.is_dir() and any(fixtures_dir.glob("*.qcow2"))
@@ -220,10 +263,13 @@ def admission_status() -> dict:
         "ovmfCode": ovmf_code,
         "ovmfSecbootCode": ovmf_secboot,
         "ovmfVars": ovmf_vars,
+        "ovmfMsCode": ovmf_ms_code,
+        "ovmfMsVars": ovmf_ms_vars,
         "swtpmAvailable": shutil.which("swtpm") is not None,
         "tesseractAvailable": shutil.which("tesseract") is not None,
         "guestfishAvailable": shutil.which("guestfish") is not None,
         "hivexAvailable": shutil.which("hivexget") is not None and shutil.which("hivexsh") is not None,
+        "regedAvailable": shutil.which("reged") is not None,
         "dislockerAvailable": shutil.which("dislocker") is not None,
         "cryptsetupAvailable": shutil.which("cryptsetup") is not None,
         "ddrescueAvailable": shutil.which("ddrescue") is not None,
@@ -390,6 +436,33 @@ def inspect_image_partitions(image: Path) -> list[dict]:
     return []
 
 
+def _gf_resolve_ci_path(runner, fmt: str, image: Path, dev: str, components: tuple[str, ...]) -> str | None:
+    """Resolve a case-insensitive path inside a mounted guestfish partition without full-tree walks."""
+    env = {"LIBGUESTFS_BACKEND": "direct"}
+    exact = "/" + "/".join(components)
+    probe = runner(
+        ["guestfish", "--ro", f"--format={fmt}", "-a", str(image), "-m", f"{dev}:/:ro", "--", "-exists", exact],
+        check=False, timeout=45, env=env,
+    )
+    if probe.returncode == 0 and probe.stdout.strip().splitlines()[:1] == ["true"]:
+        return exact
+
+    cur = ""
+    for part in components:
+        target = part.lower()
+        ls_proc = runner(
+            ["guestfish", "--ro", f"--format={fmt}", "-a", str(image), "-m", f"{dev}:/:ro", "--", "-ls", cur or "/"],
+            check=False, timeout=45, env=env,
+        )
+        if ls_proc.returncode != 0:
+            return None
+        match = next((ln.strip() for ln in ls_proc.stdout.splitlines() if ln.strip().lower() == target), None)
+        if not match:
+            return None
+        cur = f"{cur}/{match}"
+    return cur or None
+
+
 def inspect_os_via_guestfish(image: Path) -> dict:
     """Inspect partitions, encryption, Linux/Windows OS markers, and boot configs read-only."""
     is_blk = image.is_block_device()
@@ -399,8 +472,9 @@ def inspect_os_via_guestfish(image: Path) -> dict:
     else:
         info = json.loads(run_cmd(["qemu-img", "info", "--output=json", str(image)], timeout=15).stdout)
         fmt = info.get("format", "qcow2")
+    env = {"LIBGUESTFS_BACKEND": "direct"}
     base_cmd = ["guestfish", "--ro", f"--format={fmt}", "-a", str(image), "run", ":"]
-    fs_out = runner([*base_cmd, "list-filesystems"], timeout=90, env={"LIBGUESTFS_BACKEND": "direct"}).stdout
+    fs_out = runner([*base_cmd, "list-filesystems"], timeout=90, env=env).stdout
     filesystems = {}
     for line in fs_out.splitlines():
         dev, _, kind = line.partition(": ")
@@ -425,18 +499,24 @@ def inspect_os_via_guestfish(image: Path) -> dict:
         # Probe key boot/OS files inside each mountable filesystem
         if kind in ("vfat", "msdos"):
             probe = runner(
-                ["guestfish", "--ro", f"--format={fmt}", "-a", str(image), "-m", f"{dev}:/:ro", "--", "find", "/EFI"],
+                ["guestfish", "--ro", f"--format={fmt}", "-a", str(image), "-m", f"{dev}:/:ro", "--", "-find", "/"],
                 check=False,
                 timeout=60,
-                env={"LIBGUESTFS_BACKEND": "direct"},
+                env=env,
             )
             if probe.returncode == 0:
-                efi_files = probe.stdout.splitlines()
-                if any("Microsoft/Boot/bootmgfw.efi" in f for f in efi_files):
+                efi_files = ["/" + ln.strip().lstrip("/") for ln in probe.stdout.splitlines() if ln.strip()]
+                bootmgfw = next((f for f in efi_files if f.lower() == "/efi/microsoft/boot/bootmgfw.efi"), None)
+                if bootmgfw:
                     findings["osDetected"] = "windows"
                     findings["windows"]["efiPartition"] = dev
-                    findings["windows"]["hasFallbackBootx64"] = any(f.upper().endswith("BOOT/BOOTX64.EFI") for f in efi_files)
-                    findings["windows"]["hasBcd"] = any(f.upper().endswith("MICROSOFT/BOOT/BCD") for f in efi_files)
+                    findings["windows"]["bootMode"] = "uefi"
+                    findings["windows"]["bootmgfwPath"] = bootmgfw
+                    findings["windows"]["hasFallbackBootx64"] = any(f.upper() == "/EFI/BOOT/BOOTX64.EFI" for f in efi_files)
+                    bcd_path = next((f for f in efi_files if f.lower() == "/efi/microsoft/boot/bcd"), None)
+                    findings["windows"]["hasBcd"] = bcd_path is not None
+                    if bcd_path:
+                        findings["windows"]["bcdPath"] = bcd_path
                 elif any("grub" in f.lower() for f in efi_files) and findings["osDetected"] == "unknown":
                     findings["osDetected"] = "linux"
                     findings["linux"]["efiPartition"] = dev
@@ -455,7 +535,7 @@ def inspect_os_via_guestfish(image: Path) -> dict:
                     ],
                     check=False,
                     timeout=60,
-                    env={"LIBGUESTFS_BACKEND": "direct"},
+                    env=env,
                 )
                 if osrel_out.is_file():
                     findings["osDetected"] = "linux"
@@ -466,22 +546,21 @@ def inspect_os_via_guestfish(image: Path) -> dict:
                     findings["linux"]["fstab"] = fstab_out.read_text(errors="replace")[:2000]
 
         elif kind == "ntfs":
-            probe = runner(
-                [
-                    "guestfish", "--ro", f"--format={fmt}", "-a", str(image), "-m", f"{dev}:/:ro", "--",
-                    "-exists", "/Windows/System32/config/SYSTEM", ":",
-                    "-exists", "/hiberfil.sys",
-                ],
-                check=False,
-                timeout=60,
-                env={"LIBGUESTFS_BACKEND": "direct"},
-            )
-            if "true" in probe.stdout:
+            hive_path = _gf_resolve_ci_path(runner, fmt, image, dev, ("Windows", "System32", "config", "SYSTEM"))
+            if hive_path:
+                hiber_path = _gf_resolve_ci_path(runner, fmt, image, dev, ("hiberfil.sys",))
                 findings["osDetected"] = "windows"
                 findings["windows"]["systemPartition"] = dev
-                lines = [ln.strip() for ln in probe.stdout.splitlines() if ln.strip()]
-                if len(lines) >= 2:
-                    findings["windows"]["hiberfilPresent"] = lines[1] == "true"
+                findings["windows"]["systemHivePath"] = hive_path
+                findings["windows"]["hiberfilPresent"] = hiber_path is not None
+                if hiber_path:
+                    findings["windows"]["hiberfilPath"] = hiber_path
+                if "efiPartition" not in findings["windows"]:
+                    bios_bcd = _gf_resolve_ci_path(runner, fmt, image, dev, ("Boot", "BCD"))
+                    if bios_bcd:
+                        findings["windows"]["bootMode"] = "bios"
+                        findings["windows"]["bcdPath"] = bios_bcd
+                        findings["windows"]["hasBcd"] = True
 
     return findings
 
@@ -539,6 +618,11 @@ def cmd_triage(args) -> int:
                     rep["guestProbeError"] = str(err)[:400]
         elif tp.is_block_device():
             rep["partitions"] = inspect_image_partitions(tp)
+            if shutil.which("guestfish"):
+                try:
+                    rep["guestProbe"] = inspect_os_via_guestfish(tp)
+                except (subprocess.SubprocessError, OSError) as err:
+                    rep["guestProbeError"] = str(err)[:400]
         image_reports.append(rep)
 
     write_telemetry(job_id, "triage", "completed", ",".join(targets) or "host", progress=100, detail="Triage complete")
@@ -557,13 +641,16 @@ def cmd_triage(args) -> int:
 
 
 def parse_bsod_ocr(text: str) -> dict:
-    """Extract Windows BSOD Stop Code and driver filename from OCR text."""
-    stop_codes = sorted(set(BSOD_STOP_PATTERN.findall(text or "")))
-    drivers = sorted(set(DRIVER_SYS_PATTERN.findall(text or "")))
+    """Extract Windows BSOD Stop Code, driver filenames, and WinRE/BitLocker phrases."""
+    raw = text or ""
+    stop_codes = list(dict.fromkeys(f"0x{m[2:].upper()}" if m.lower().startswith("0x") else m for m in BSOD_STOP_PATTERN.findall(raw)))
+    drivers = list(dict.fromkeys(DRIVER_SYS_PATTERN.findall(raw)))
     return {
         "stopCodes": stop_codes,
         "failingDrivers": drivers,
-        "rawText": (text or "").strip()[:1000],
+        "recoveryDetected": bool(WINRE_TEXT_PATTERN.search(raw)),
+        "bitlockerPromptDetected": bool(BITLOCKER_TEXT_PATTERN.search(raw)),
+        "rawText": raw.strip()[:1000],
     }
 
 
@@ -619,6 +706,30 @@ def cmd_inspect_windows(args) -> int:
             report["sandboxEligible"] = False
             report["sandboxMode"] = "static_only"
             report["ineligibleReasons"].append("BitLocker locked without recovery key; use unlock-volume first")
+        sys_dev = win.get("systemPartition")
+        hive_path = win.get("systemHivePath") or "/Windows/System32/config/SYSTEM"
+        if sys_dev and shutil.which("hivexml"):
+            from aipe_windows import BOOT_STORAGE_DRIVERS, _resolve_service_key, inspect_system_hive
+
+            is_blk = target.is_block_device()
+            runner = sudo_cmd if is_blk else run_cmd
+            fmt = "raw" if is_blk else json.loads(run_cmd(["qemu-img", "info", "--output=json", str(target)], timeout=15).stdout).get("format", "qcow2")
+            with tempfile.TemporaryDirectory(prefix="aipe-win-hive-") as tmp:
+                hive_local = Path(tmp) / "SYSTEM"
+                dl = runner(
+                    ["guestfish", "--ro", f"--format={fmt}", "-a", str(target), "-m", f"{sys_dev}:/:ro", "--", "download", hive_path, str(hive_local)],
+                    check=False, timeout=60, env={"LIBGUESTFS_BACKEND": "direct"},
+                )
+                if dl.returncode == 0 and hive_local.is_file():
+                    if is_blk and os.geteuid() != 0:
+                        sudo_cmd(["chown", f"{os.getuid()}:{os.getgid()}", str(hive_local)], check=False, timeout=10)
+                    hive_info = inspect_system_hive(hive_local)
+                    drv_summary = {}
+                    for drv in BOOT_STORAGE_DRIVERS:
+                        key, meta = _resolve_service_key(hive_info, drv)
+                        if key and meta:
+                            drv_summary[key] = {"start": meta["start"], "imagePath": meta["imagePath"], "hasStartOverride": meta["hasStartOverride"]}
+                    report["windowsDrivers"] = {"controlSet": hive_info["controlSet"], "bootStorageDrivers": drv_summary}
 
     write_telemetry(job_id, "windows_inspect", "completed", str(target), progress=100, detail=report["sandboxMode"])
     print(json.dumps(report, ensure_ascii=False, indent=2))
@@ -628,10 +739,7 @@ def cmd_inspect_windows(args) -> int:
 def cmd_ocr_screen(args) -> int:
     """Run Tesseract OCR on a QEMU screendump image and extract BSOD Stop Code / drivers."""
     img = Path(args.image).resolve(strict=True)
-    if not shutil.which("tesseract"):
-        raise RuntimeError("tesseract is not installed")
-    res = run_cmd(["tesseract", str(img), "stdout", "--psm", "6"], timeout=30)
-    parsed = parse_bsod_ocr(res.stdout)
+    parsed = run_bsod_ocr(img)
     print(json.dumps(parsed, ensure_ascii=False, indent=2))
     return 0
 
@@ -675,6 +783,27 @@ def _validate_secret_file(path: Path) -> Path:
     return resolved
 
 
+RO_MOUNT_OPTIONS = {
+    "ext3": "ro,noload",
+    "ext4": "ro,noload",
+    "xfs": "ro,norecovery",
+    "btrfs": "ro,rescue=nologreplay",
+    "ntfs": "ro",
+    "ntfs3": "ro",
+    "vfat": "ro",
+    "exfat": "ro",
+}
+
+
+def _mount_ro_filesystem(device_path: str, mount_point: Path) -> str:
+    """Detect filesystem type on an unlocked/plain block device and mount strictly read-only."""
+    probe = sudo_cmd(["blkid", "-s", "TYPE", "-o", "value", device_path], check=False, timeout=10)
+    fstype = probe.stdout.strip().lower() if probe.returncode == 0 else ""
+    opts = RO_MOUNT_OPTIONS.get(fstype, "ro")
+    sudo_cmd(["mount", "-o", opts, device_path, str(mount_point)], timeout=20)
+    return fstype or "unknown"
+
+
 def cmd_unlock_volume(args) -> int:
     """Unlock a LUKS or BitLocker volume strictly read-only using a local keyfile path."""
     device = args.device
@@ -682,39 +811,92 @@ def cmd_unlock_volume(args) -> int:
     mount_point = Path(args.mount_point).resolve()
     mount_point.mkdir(parents=True, exist_ok=True)
     kind = args.type
+    mapper = args.name or f"aipe-ro-{uuid.uuid4().hex[:6]}"
 
     if kind == "luks":
-        mapper = args.name or f"aipe-ro-{uuid.uuid4().hex[:6]}"
         sudo_cmd(["cryptsetup", "open", "--readonly", "--key-file", str(keyfile), device, mapper], timeout=30)
-        sudo_cmd(["mount", "-o", "ro,noload", f"/dev/mapper/{mapper}", str(mount_point)], timeout=20)
-        print(json.dumps({"unlocked": True, "type": "luks", "mapper": f"/dev/mapper/{mapper}", "mountPoint": str(mount_point), "readOnly": True}))
+        fstype = _mount_ro_filesystem(f"/dev/mapper/{mapper}", mount_point)
+        print(json.dumps({
+            "unlocked": True, "type": "luks", "mapper": f"/dev/mapper/{mapper}",
+            "mountPoint": str(mount_point), "fstype": fstype, "readOnly": True,
+        }))
         return 0
 
     if kind == "bitlocker":
-        if not shutil.which("dislocker"):
-            raise RuntimeError("dislocker is not installed")
-        dislocker_dir = Path(tempfile.mkdtemp(prefix="aipe-dislocker-"))
-        # Read keyfile in Python and pass via temp restricted file or stdin rather than exposing in process args
-        secret = keyfile.read_text(encoding="utf-8").strip()
-        if not secret:
-            raise ValueError("Recovery key file is empty")
-        flag = "-p" if re.fullmatch(r"\d{6}(?:-\d{6}){7}", secret) else "-u"
-        sudo_cmd(["dislocker", "-r", "-V", device, f"{flag}{secret}", "--", str(dislocker_dir)], timeout=30)
-        sudo_cmd(["mount", "-o", "ro,loop", str(dislocker_dir / "dislocker-file"), str(mount_point)], timeout=20)
-        print(json.dumps({"unlocked": True, "type": "bitlocker", "dislockerDir": str(dislocker_dir), "mountPoint": str(mount_point), "readOnly": True}))
+        raw_bytes = keyfile.read_bytes()
+        if not raw_bytes.strip():
+            raise ValueError("BitLocker key file is empty")
+        is_bek = keyfile.suffix.lower() == ".bek" or b"\x00" in raw_bytes
+        if is_bek:
+            if not shutil.which("dislocker"):
+                raise RuntimeError("dislocker is required to unlock binary .bek BitLocker key files")
+            dislocker_dir = Path(tempfile.mkdtemp(prefix="aipe-dislocker-"))
+            try:
+                sudo_cmd(["dislocker", "-r", "-V", device, "-f", str(keyfile), "--", str(dislocker_dir)], timeout=30)
+                fstype = _mount_ro_filesystem(str(dislocker_dir / "dislocker-file"), mount_point)
+            except Exception:
+                shutil.rmtree(dislocker_dir, ignore_errors=True)
+                raise
+            print(json.dumps({
+                "unlocked": True, "type": "bitlocker", "dislockerDir": str(dislocker_dir),
+                "mountPoint": str(mount_point), "fstype": fstype, "readOnly": True,
+            }))
+            return 0
+
+        if not shutil.which("cryptsetup"):
+            raise RuntimeError("cryptsetup is required for zero-argv BitLocker unlock")
+        secret_bytes = raw_bytes.decode("utf-8").strip().encode("utf-8")
+        fd, tmp_key = tempfile.mkstemp(prefix=".aipe-bitlk-", dir=str(keyfile.parent))
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(secret_bytes)
+            os.chmod(tmp_key, 0o600)
+            sudo_cmd(
+                ["cryptsetup", "open", "--type", "bitlk", "--readonly", "--key-file", tmp_key, device, mapper],
+                timeout=30,
+            )
+        finally:
+            Path(tmp_key).unlink(missing_ok=True)
+        fstype = _mount_ro_filesystem(f"/dev/mapper/{mapper}", mount_point)
+        print(json.dumps({
+            "unlocked": True, "type": "bitlocker", "mapper": f"/dev/mapper/{mapper}",
+            "mountPoint": str(mount_point), "fstype": fstype, "readOnly": True,
+        }))
         return 0
 
     raise ValueError(f"Unsupported encryption type: {kind}")
 
 
+def _expand_block_devices(devices: list[Path]) -> list[str]:
+    """Expand disks into unique block paths covering both whole disks and child partitions."""
+    expanded: list[str] = []
+    seen: set[str] = set()
+    for dev in devices:
+        if not dev.is_block_device():
+            continue
+        candidates = [str(dev)]
+        if shutil.which("lsblk"):
+            res = run_cmd(["lsblk", "-ln", "-o", "PATH", str(dev)], check=False, timeout=5)
+            if res.returncode == 0 and res.stdout.strip():
+                lsblk_paths = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+                # Unlock whole disk before children so children follow rw propagation cleanly
+                candidates = lsblk_paths
+        for item in candidates:
+            if item not in seen:
+                seen.add(item)
+                expanded.append(item)
+    return expanded
+
+
 @contextmanager
 def transactional_block_rw(devices: list[Path], *, dry_run: bool = False):
-    """Temporarily unlock block devices for Tier 2 commit and unconditionally restore RO=1 in finally."""
-    block_devs = [str(d) for d in devices if d.is_block_device()]
+    """Temporarily unlock block devices & child partitions for Tier 2 commit and unconditionally restore RO=1."""
+    block_devs = _expand_block_devices(devices)
     if block_devs and not dry_run:
-        mounted = run_cmd(["findmnt", "-nr", "-S", block_devs[0]], check=False, timeout=5)
-        if mounted.returncode == 0 and mounted.stdout.strip():
-            raise RuntimeError(f"Refusing commit while target is mounted: {mounted.stdout.strip()}")
+        for dev in block_devs:
+            mounted = run_cmd(["findmnt", "-nr", "-S", dev], check=False, timeout=5)
+            if mounted.returncode == 0 and mounted.stdout.strip():
+                raise RuntimeError(f"Refusing commit while target {dev} is mounted: {mounted.stdout.strip()}")
         for dev in block_devs:
             sudo_cmd(["blockdev", "--setrw", dev], timeout=10)
     try:
@@ -725,6 +907,19 @@ def transactional_block_rw(devices: list[Path], *, dry_run: bool = False):
                 run_cmd(["sync"], check=False, timeout=15)
                 prefix = [] if os.geteuid() == 0 else ["sudo", "-n"]
                 subprocess.run([*prefix, "blockdev", "--setro", dev], check=False, timeout=10)
+
+
+def _change_payload_bytes(chg: dict) -> bytes:
+    """Resolve UTF-8 text or binary payload bytes for a manifest change entry."""
+    import base64
+
+    if "sourcePath" in chg and chg["sourcePath"]:
+        return Path(chg["sourcePath"]).read_bytes()
+    if "afterBase64" in chg and chg["afterBase64"] is not None:
+        return base64.b64decode(chg["afterBase64"], validate=True)
+    if "afterContent" in chg and chg["afterContent"] is not None:
+        return str(chg["afterContent"]).encode("utf-8")
+    raise ValueError("Commit change must provide sourcePath, afterBase64, or afterContent")
 
 
 def cmd_commit_repair(args) -> int:
@@ -751,23 +946,63 @@ def cmd_commit_repair(args) -> int:
 
     applied = []
     devices_to_lock = [Path(d) for d in manifest.get("blockDevices", [])]
+    for chg in changes:
+        if part := chg.get("partition"):
+            p = Path(part)
+            if p not in devices_to_lock:
+                devices_to_lock.append(p)
+
     with transactional_block_rw(devices_to_lock, dry_run=args.dry_run):
         for idx, chg in enumerate(changes):
-            dest = Path(chg["destPath"])
+            dest_raw = str(chg["destPath"])
+            dest = Path(dest_raw)
             if not dest.is_absolute():
                 raise ValueError(f"Commit destination must be absolute: {dest}")
+            payload_bytes = _change_payload_bytes(chg)
             bkp = backup_dir / f"{idx:02d}-{dest.name}.bak"
-            if dest.exists():
-                shutil.copy2(dest, bkp)
-            if not args.dry_run:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(chg["afterContent"], encoding="utf-8")
-            applied.append({"dest": str(dest), "backup": str(bkp)})
+            part_dev = chg.get("partition")
+
+            if part_dev:
+                part_path = Path(part_dev)
+                part_runner = sudo_cmd if part_path.is_block_device() else run_cmd
+                env = {"LIBGUESTFS_BACKEND": "direct"}
+                part_runner(
+                    ["guestfish", "--ro", "--format=raw", "-a", str(part_path), "-m", "/dev/sda:/:ro", "--", "-download", dest_raw, str(bkp)],
+                    check=False, timeout=60, env=env,
+                )
+                if not args.dry_run:
+                    with tempfile.TemporaryDirectory(prefix="aipe-commit-") as tmp:
+                        stage_file = Path(tmp) / dest.name
+                        stage_file.write_bytes(payload_bytes)
+                        parent_dir = str(dest.parent)
+                        ul = part_runner(
+                            [
+                                "guestfish", "--rw", "--format=raw", "-a", str(part_path), "-m", "/dev/sda:/:rw", "--",
+                                "mkdir-p", parent_dir, ":", "upload", str(stage_file), dest_raw, ":", "sync",
+                            ],
+                            check=False, timeout=60, env=env,
+                        )
+                        if ul.returncode != 0:
+                            raise RuntimeError(f"Partition commit failed for {part_path}:{dest_raw}: {ul.stderr.strip()}")
+                applied.append({"dest": dest_raw, "partition": str(part_path), "backup": str(bkp)})
+            else:
+                if dest.exists():
+                    shutil.copy2(dest, bkp)
+                if not args.dry_run:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(payload_bytes)
+                applied.append({"dest": str(dest), "partition": None, "backup": str(bkp)})
 
     rollback = backup_dir / "rollback.sh"
     rb_lines = ["#!/bin/sh", "set -eu"]
     for item in applied:
-        if Path(item["backup"]).exists():
+        if not Path(item["backup"]).exists():
+            continue
+        if item["partition"]:
+            rb_lines.append(
+                f'LIBGUESTFS_BACKEND=direct guestfish --rw --format=raw -a "{item["partition"]}" -m /dev/sda:/:rw -- upload "{item["backup"]}" "{item["dest"]}" : sync'
+            )
+        else:
             rb_lines.append(f'cp -a "{item["backup"]}" "{item["dest"]}"')
     rollback.write_text("\n".join(rb_lines) + "\n", encoding="utf-8")
     rollback.chmod(0o700)
@@ -826,6 +1061,7 @@ def cmd_sandbox_windows(args) -> int:
         apply_anti_bsod=not args.no_anti_bsod,
         strategy=args.strategy,
         driver_name=args.driver,
+        keep_overlay=args.keep_overlay,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0
@@ -853,6 +1089,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_wsbx.add_argument("--no-anti-bsod", action="store_true")
     p_wsbx.add_argument("--strategy", choices=("restore-efi-fallback", "enable-storage-drivers", "disable-problem-driver"))
     p_wsbx.add_argument("--driver", help="Driver service name for disable-problem-driver")
+    p_wsbx.add_argument("--keep-overlay", action="store_true", help="Keep disposable CoW overlay after boot")
 
     p_ocr = sub.add_parser("ocr-screen", help="Extract Windows BSOD stop codes and drivers via Tesseract")
     p_ocr.add_argument("image")

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdir, readdir, readFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, statfs } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -70,18 +70,27 @@ const verifyWindowsSandbox = defineTool({
     strategy: { type: 'string', enum: ['restore-efi-fallback', 'enable-storage-drivers', 'disable-problem-driver'], description: '可选的增量盘试修动作' },
     driver: { type: 'string', description: '当 strategy 为 disable-problem-driver 时填写服务名' },
     waitSeconds: { type: 'integer', description: '等待启动画面秒数，默认 25' },
+    outputDir: { type: 'string', description: '可选的临时沙盒工作目录（建议容量不足时指向 writableDestinations 下的可写盘路径）' },
+    keepOverlay: { type: 'boolean', description: '是否保留 CoW 增量盘，默认 false 会在结束后自动清理以节省内存/磁盘' },
   },
   output: {
     schema: { type: 'object', additionalProperties: true },
     render: (_args, result) => [{ type: 'text', text: JSON.stringify(result, null, 2) }],
   },
-  async execute({ target, bus = 'nvme', strategy, driver, waitSeconds = 25 }, { signal }) {
-    const outDir = join(stateRoot, 'sandboxes', `win-${Date.now()}`)
+  async execute({ target, bus = 'nvme', strategy, driver, waitSeconds = 25, outputDir, keepOverlay = false }, { signal }) {
+    const outDir = outputDir || join(stateRoot, 'sandboxes', `win-${Date.now()}`)
     await mkdir(outDir, { recursive: true, mode: 0o700 })
+    const fsInfo = await statfs(outDir)
+    const freeMib = Math.floor((Number(fsInfo.bavail) * Number(fsInfo.bsize)) / (1024 * 1024))
+    if (freeMib < 256) {
+      throw new Error(`Sandbox outputDir ${outDir} only has ${freeMib} MiB free (< 256 MiB); pass outputDir under admission.writableDestinations`)
+    }
     const args = ['sandbox-windows', target, outDir, '--bus', bus, '--wait-seconds', String(waitSeconds)]
     if (strategy) args.push('--strategy', strategy)
     if (driver) args.push('--driver', driver)
-    return callRescue(args, signal, 180_000)
+    if (keepOverlay) args.push('--keep-overlay')
+    const timeoutMs = Math.max(180_000, (Number(waitSeconds) + 90) * 1000)
+    return callRescue(args, signal, timeoutMs)
   },
 })
 

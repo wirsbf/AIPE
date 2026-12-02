@@ -9,7 +9,7 @@ echo "AIPE_VERSION=$(cat /usr/local/share/aipe/version 2>/dev/null || echo MISSI
 echo "=== [1/8] Verify required binaries & configs ==="
 for bin in \
   aipe-rescue aipe-linux-mvp aipe-workbuddy aipe-update dsh \
-  plymouth chntpw dislocker hivexget hivexsh usbmuxd idevicepair \
+  plymouth chntpw reged dislocker hivexget hivexml hivexsh usbmuxd idevicepair \
   ddrescue smartctl nvme gparted testdisk photorec tesseract swtpm \
   qemu-system-x86_64 guestfish lvm mdadm cryptsetup ibus-daemon; do
   p=$(command -v "$bin" || true)
@@ -233,6 +233,99 @@ echo '{"target":"/dev/nvme0n1","status":"passed","baseSha256":"0000","summary":"
 aipe-rescue export-report --report-id e2e-report /var/tmp/rep_in.json
 test -f "${XDG_STATE_HOME:-$HOME/.local/state}/aipe/reports/e2e-report.md"
 ls "${XDG_STATE_HOME:-$HOME/.local/state}/aipe/telemetry/"*.json >/dev/null
+
+echo "--- Verify Windows hive (reged/hivexml) + hibernated CoW patch + sandbox-windows ---"
+python3 - <<'PY'
+import hashlib, json, os, struct, subprocess, tempfile
+from pathlib import Path
+
+def build_min_hive() -> bytes:
+    hbin_size = 4096
+    buf = bytearray(hbin_size)
+    buf[0:4] = b"hbin"
+    struct.pack_into("<III", buf, 4, 0, hbin_size, 0)
+    cursor = 32
+    def alloc_cell(payload: bytes) -> int:
+        nonlocal cursor
+        aligned = (4 + len(payload) + 7) & ~7
+        off = cursor
+        struct.pack_into("<i", buf, off, -aligned)
+        buf[off + 4:off + 4 + len(payload)] = payload
+        cursor += aligned
+        return off
+    def pack_vk(name: str, val_type: int, data: bytes) -> int:
+        nb = name.encode("ascii")
+        if len(data) <= 4:
+            il, do = 0x80000000 | len(data), int.from_bytes(data.ljust(4, b"\x00"), "little")
+        else:
+            il, do = len(data), alloc_cell(data)
+        return alloc_cell(struct.pack("<2sHIIIHH", b"vk", len(nb), il, do, val_type, 1, 0) + nb)
+    def pack_nk(name: str, par: int, subs: list[tuple[int, str]], vals: list[int], fl: int = 0x20) -> int:
+        nb = name.encode("ascii")
+        sk = alloc_cell(struct.pack("<2sH", b"lf", len(subs)) + b"".join(struct.pack("<I4s", o, s.encode("ascii")[:4].ljust(4, b"\x00")) for o, s in subs)) if subs else 0xFFFFFFFF
+        vl = alloc_cell(b"".join(struct.pack("<I", o) for o in vals)) if vals else 0xFFFFFFFF
+        nk = bytearray(76 + len(nb))
+        struct.pack_into("<2sHQIIII", nk, 0, b"nk", fl, 0, 0, par, len(subs), 0)
+        struct.pack_into("<IIII", nk, 28, sk, 0xFFFFFFFF, len(vals), vl)
+        struct.pack_into("<II", nk, 44, 0xFFFFFFFF, 0xFFFFFFFF)
+        struct.pack_into("<HH", nk, 72, len(nb), 0)
+        nk[76:] = nb
+        return alloc_cell(bytes(nk))
+    v_cur = pack_vk("Current", 4, struct.pack("<I", 2))
+    v_ss = pack_vk("Start", 4, struct.pack("<I", 3))
+    v_st = pack_vk("Type", 4, struct.pack("<I", 1))
+    v_si = pack_vk("ImagePath", 2, "\\SystemRoot\\System32\\drivers\\stornvme.sys\x00".encode("utf-16le"))
+    v_so = pack_vk("0", 4, struct.pack("<I", 3))
+    n_so = pack_nk("StartOverride", 0, [], [v_so])
+    n_sto = pack_nk("stornvme", 0, [(n_so, "StartOverride")], [v_ss, v_st, v_si])
+    v_bs = pack_vk("Start", 4, struct.pack("<I", 1))
+    v_bi = pack_vk("ImagePath", 2, "\\SystemRoot\\System32\\drivers\\myfault.sys\x00".encode("utf-16le"))
+    n_bad = pack_nk("BadSvc", 0, [], [v_bs, v_bi])
+    n_svc = pack_nk("Services", 0, [(n_sto, "stornvme"), (n_bad, "BadSvc")], [])
+    n_cs2 = pack_nk("ControlSet002", 0, [(n_svc, "Services")], [])
+    n_sel = pack_nk("Select", 0, [], [v_cur])
+    n_root = pack_nk("CMI-CreateHive", 0xFFFFFFFF, [(n_sel, "Select"), (n_cs2, "ControlSet002")], [], fl=0x2C)
+    struct.pack_into("<i", buf, cursor, hbin_size - cursor)
+    hdr = bytearray(4096)
+    hdr[0:4] = b"regf"
+    struct.pack_into("<IIQIIIIII", hdr, 4, 1, 1, 0, 1, 3, 0, 1, n_root, hbin_size)
+    hdr[48:52] = struct.pack("<I", 1)
+    ck = 0
+    for i in range(0, 508, 4):
+        ck ^= struct.unpack_from("<I", hdr, i)[0]
+    struct.pack_into("<I", hdr, 508, ck)
+    return bytes(hdr) + bytes(buf)
+
+with tempfile.TemporaryDirectory(prefix="aipe-win-e2e-") as td:
+    w = Path(td)
+    hive = w / "SYSTEM"
+    hive.write_bytes(build_min_hive())
+    img = w / "win_e2e.img"
+    subprocess.run(["truncate", "-s", "64M", str(img)], check=True)
+    subprocess.run(["sfdisk", str(img)], input="label: gpt\nsize=20M, type=U\nsize=36M, type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7\n", text=True, check=True, stdout=subprocess.DEVNULL)
+    env = dict(os.environ, LIBGUESTFS_BACKEND="direct")
+    subprocess.run([
+        "guestfish", "--rw", "--format=raw", "-a", str(img), "run", ":",
+        "mkfs", "vfat", "/dev/sda1", ":", "mkfs", "ntfs", "/dev/sda2", ":",
+        "mount", "/dev/sda1", "/", ":", "mkdir-p", "/efi/microsoft/boot", ":",
+        "write", "/efi/microsoft/boot/bootmgfw.efi", "MZBOOT", ":", "umount", "/", ":",
+        "mount", "/dev/sda2", "/", ":", "mkdir-p", "/Windows/System32/config", ":",
+        "upload", str(hive), "/Windows/System32/config/SYSTEM", ":",
+        "write", "/hiberfil.sys", "HIBR", ":", "sync",
+    ], check=True, env=env)
+    before = hashlib.sha256(img.read_bytes()).hexdigest()
+    ins = json.loads(subprocess.check_output(["aipe-rescue", "inspect-windows", str(img)], text=True))
+    assert ins["windowsDrivers"]["controlSet"] == "ControlSet002", ins
+    assert "stornvme" in ins["windowsDrivers"]["bootStorageDrivers"], ins
+    sbx = json.loads(subprocess.check_output([
+        "aipe-rescue", "sandbox-windows", str(img), str(w / "sbx"), "--wait-seconds", "8",
+        "--strategy", "disable-problem-driver", "--driver", "myfault.sys",
+    ], text=True))
+    assert len(sbx["patchesApplied"]) == 3, sbx
+    assert sbx["patchesApplied"][2]["service"] == "BadSvc"
+    assert hashlib.sha256(img.read_bytes()).hexdigest() == before
+print("WIN_HIVE_AND_SANDBOX_E2E_OK")
+PY
 
 if [ -f /mnt/t/debian13-seed.qcow2 ]; then
   echo "=== [8/8] Verify real Debian 13 fstab & grub boot failure CoW sandbox repair inside Live ==="

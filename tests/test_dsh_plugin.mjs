@@ -49,6 +49,9 @@ for (const t of [...rescueTools, ...Object.values(registeredTools)]) mockCtx.too
 registerTier2ApprovalGate(mockCtx)
 
 assert.equal(registeredTools.length, 8)
+const winSbxTool = registeredTools.find(t => t.name === 'verify_windows_boot_sandbox')
+assert.ok(winSbxTool?.parameters?.outputDir)
+assert.ok(winSbxTool?.parameters?.keepOverlay)
 // Every object schema exported by rescue-tools must explicitly declare additionalProperties
 for (const fileName of ['rescue-tools.mjs', 'verify-repair.mjs', 'install-tools.mjs']) {
   const src = await readFile(join(toolDir, fileName), 'utf8')
