@@ -21,6 +21,8 @@ done
 test -f /home/user/.dsh/AGENTS.md || test -f /etc/skel/.dsh/AGENTS.md
 test -f /usr/share/applications/workbuddy.desktop
 test -f /usr/share/applications/deepseek-harness.desktop
+test -x /usr/local/lib/aipe/aipe-usb-persist
+test -f /etc/systemd/system/aipe-usb-persist.service
 ls /usr/share/xsessions/gnome*.desktop >/dev/null
 test -f /usr/share/plymouth/themes/aipe-twilight/aipe-twilight.plymouth
 test -f /usr/share/themes/WhiteSur-Light-pink/index.theme

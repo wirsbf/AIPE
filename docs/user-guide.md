@@ -6,7 +6,11 @@
 
 1. 准备包含 GPT 和 EFI 系统分区的 `aipe-live-amd64.iso`。当前源码可构建此布局。已有的 `v0.1.0` 发布附件使用光盘引导布局。下载 Release 附件后，可用 `sha256sum` 对照发布记录里的 SHA-256。[GitHub Releases](https://github.com/wirsbf/AIPE/releases) · [从源码构建](build-and-release.md)
 2. 确认目标 U 盘的型号和容量。镜像写入会覆盖盘上的现有分区。Linux 在 GNOME「磁盘」里选择 U 盘和「恢复磁盘映像」。Windows 可以使用 Etcher，或在 Rufus 提供模式选择时使用 DD 模式。
-3. 写入结束后，从电脑的启动菜单选择 U 盘的 UEFI 启动项。实体 U 盘布局按 amd64 UEFI 准备。
+3. **推荐（系统与可写应用/数据分离双分区）**：在 Linux 宿主机可使用 [tools/aipe-usb.py](../tools/aipe-usb.py) 一键制盘，为 U 盘前端写入只读系统底座并预留 3 GiB 升级槽位，同时将剩余容量建为第 3 分区 `ext4`（`LABEL=persistence`，`PARTLABEL=AIPE_PERSIST`）：
+   - 首次制盘：`sudo python3 tools/aipe-usb.py install aipe-live-amd64.iso /dev/sdX`
+   - 仅升级系统底座（保留 WorkBuddy、`/opt/aipe/deepseek-harness`、`~/.dsh` 与 `/mnt/aipe-usb` 数据）：`sudo python3 tools/aipe-usb.py upgrade-base new-aipe.iso /dev/sdX`
+   - 仅更新外部应用/WorkBuddy/工具（不重刷系统 ISO）：`sudo python3 tools/aipe-usb.py upgrade-apps /dev/sdX --dsh-dir ... --workbuddy-deb ...`
+4. 写入结束后，从电脑的启动菜单选择 U 盘的 UEFI 启动项。选择 **「AIPE Live (Persistence)」** 可在只读系统底座与目标磁盘 `RO=1` 隔离不变的前提下，读写 U 盘第 3 分区上的 `/home`、`/opt`、Wi-Fi 配置及大容量工作区 `/mnt/aipe-usb`。
 
 ## 桌面和输入法
 

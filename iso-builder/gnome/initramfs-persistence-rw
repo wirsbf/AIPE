@@ -1,0 +1,37 @@
+#!/bin/sh
+# Unlock only the booted Live USB's own persistence partition before live-boot mounts overlays.
+PREREQ="udev"
+prereqs() { echo "$PREREQ"; }
+case "${1:-}" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+esac
+
+grep -qw persistence /proc/cmdline || exit 0
+
+live_dev=$(awk '$2 == "/run/live/medium" {print $1; exit}' /proc/mounts)
+[ -b "${live_dev:-}" ] || exit 0
+live_base=${live_dev##*/}
+parent=""
+if [ -e "/sys/class/block/$live_base/partition" ]; then
+    parent_path=$(readlink -f "/sys/class/block/$live_base/..")
+    parent=${parent_path##*/}
+elif [ -d "/sys/block/$live_base" ]; then
+    parent=$live_base
+fi
+[ -n "$parent" ] || exit 0
+
+for sys_part in /sys/block/"$parent"/"$parent"*; do
+    [ -e "$sys_part/partition" ] || continue
+    part_dev="/dev/${sys_part##*/}"
+    [ -b "$part_dev" ] || continue
+    label=$(blkid -s LABEL -o value "$part_dev" 2>/dev/null || true)
+    partlabel=$(blkid -s PARTLABEL -o value "$part_dev" 2>/dev/null || true)
+    if [ "$label" = "persistence" ] || [ "$partlabel" = "AIPE_PERSIST" ]; then
+        blockdev --setrw "/dev/$parent" 2>/dev/null || true
+        blockdev --setrw "$part_dev" 2>/dev/null || true
+    fi
+done
+exit 0

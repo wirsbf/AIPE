@@ -1,0 +1,41 @@
+#!/bin/sh
+# Re-assert RW only on the booted Live USB persistence partition after udev RO rules replay,
+# and expose /mnt/aipe-usb + /mnt/aipe-apps for large writable workspace and external apps.
+set -eu
+
+grep -qw persistence /proc/cmdline || exit 0
+
+live_dev=$(findmnt -nr -o SOURCE /run/live/medium 2>/dev/null || true)
+[ -n "$live_dev" ] && [ -b "$live_dev" ] || exit 0
+parent=$(lsblk -no PKNAME "$live_dev" 2>/dev/null | head -n 1 || true)
+if [ -z "$parent" ] && [ -b "$live_dev" ]; then
+    parent=${live_dev##*/}
+fi
+[ -n "$parent" ] || exit 0
+
+for part_dev in $(lsblk -ln -o PATH "/dev/$parent" 2>/dev/null); do
+    [ "$part_dev" = "/dev/$parent" ] && continue
+    label=$(blkid -s LABEL -o value "$part_dev" 2>/dev/null || true)
+    partlabel=$(blkid -s PARTLABEL -o value "$part_dev" 2>/dev/null || true)
+    if [ "$label" = "persistence" ] || [ "$partlabel" = "AIPE_PERSIST" ]; then
+        blockdev --setrw "/dev/$parent" || true
+        blockdev --setrw "$part_dev" || true
+        if findmnt -nr "$part_dev" >/dev/null 2>&1; then
+            mount -o remount,rw "$part_dev" || true
+        fi
+        persist_root="/run/live/persistence/${part_dev##*/}"
+        if [ -d "$persist_root" ]; then
+            mkdir -p "$persist_root/aipe-data" "$persist_root/aipe-apps" /mnt/aipe-usb /mnt/aipe-apps
+            if ! mountpoint -q /mnt/aipe-usb 2>/dev/null; then
+                mount --bind "$persist_root/aipe-data" /mnt/aipe-usb || true
+            fi
+            if ! mountpoint -q /mnt/aipe-apps 2>/dev/null; then
+                mount --bind "$persist_root/aipe-apps" /mnt/aipe-apps || true
+            fi
+            if id -u 1000 >/dev/null 2>&1; then
+                chown 1000:1000 /mnt/aipe-usb /mnt/aipe-apps || true
+            fi
+        fi
+        break
+    fi
+done

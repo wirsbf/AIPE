@@ -108,6 +108,13 @@ def install_workbuddy(assume_yes=False):
         return 1
 
     cache_root = Path("/var/tmp")
+    usb_cache = Path("/mnt/aipe-usb")
+    if usb_cache.is_dir() and os.access(usb_cache, os.W_OK):
+        try:
+            if shutil.disk_usage(usb_cache).free >= 1024 * 1024 * 1024:
+                cache_root = usb_cache
+        except OSError:
+            pass
     with tempfile.TemporaryDirectory(prefix="aipe-workbuddy-", dir=cache_root) as scratch:
         deb_path = Path(scratch) / f"WorkBuddy-{version}.deb"
         try:

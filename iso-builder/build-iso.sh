@@ -105,6 +105,11 @@ docker run --rm --privileged "$@" \
             install -D -m 644 "$gnome/aipe-wallpaper.png" "$root/usr/share/backgrounds/aipe/aipe-wallpaper.png"
             install -D -m 644 "$gnome/plymouthd.conf" "$root/etc/plymouth/plymouthd.conf"
             install -D -m 644 "$gnome/initramfs-modules" "$root/etc/initramfs-tools/modules"
+            install -D -m 755 "$gnome/initramfs-persistence-rw" "$root/etc/initramfs-tools/scripts/live-realpremount/aipe-persistence-rw"
+            install -D -m 755 "$gnome/aipe-usb-persist" "$root/usr/local/lib/aipe/aipe-usb-persist"
+            install -D -m 644 "$gnome/aipe-usb-persist.service" "$root/etc/systemd/system/aipe-usb-persist.service"
+            mkdir -p "$root/etc/systemd/system/multi-user.target.wants"
+            ln -s ../aipe-usb-persist.service "$root/etc/systemd/system/multi-user.target.wants/"
             mkdir -p "$root/usr/share/plymouth/themes"
             cp -a "$gnome/plymouth/aipe-twilight" "$root/usr/share/plymouth/themes/"
             install -D -m 644 /dev/stdin "$root/etc/gai.conf" <<'EOF'

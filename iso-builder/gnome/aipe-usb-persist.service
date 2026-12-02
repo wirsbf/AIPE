@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep booted AIPE USB persistence partition writable and expose external app/data area
+DefaultDependencies=no
+After=local-fs.target systemd-udev-settle.service
+Before=NetworkManager.service display-manager.service multi-user.target
+ConditionKernelCommandLine=persistence
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/aipe/aipe-usb-persist
+
+[Install]
+WantedBy=multi-user.target
