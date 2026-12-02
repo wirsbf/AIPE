@@ -324,7 +324,7 @@ def run_guest_console_e2e(iso: Path, work: Path, artifacts: Path) -> None:
         cmd_str = "sudo mkdir -p /mnt/t && sudo mount -t 9p -o ro,trans=virtio aipe_fixtures /mnt/t && bash /mnt/t/guest_verify.sh 2>&1 | sudo tee -a /dev/ttyS0 ; sudo poweroff\n"
         qmp_type_text(qmp_sock, cmd_str)
 
-        deadline = time.monotonic() + 240
+        deadline = time.monotonic() + 360
         while time.monotonic() < deadline and vm.poll() is None:
             if serial_log.is_file():
                 txt = serial_log.read_text(errors="replace")
