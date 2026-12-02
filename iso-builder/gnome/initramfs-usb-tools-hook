@@ -1,0 +1,16 @@
+#!/bin/sh
+# Include sfdisk inside initrd so initramfs self-upgrade can safely relocate GPT after base ISO flash.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "${1:-}" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+esac
+. /usr/share/initramfs-tools/hook-functions
+if [ -x /sbin/sfdisk ]; then
+    copy_exec /sbin/sfdisk /sbin
+elif [ -x /usr/sbin/sfdisk ]; then
+    copy_exec /usr/sbin/sfdisk /sbin
+fi

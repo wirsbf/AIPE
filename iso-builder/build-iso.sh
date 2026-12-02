@@ -68,6 +68,10 @@ docker run --rm --privileged "$@" \
             install -D -m 755 "$gnome/aipe-install" "$root/usr/local/lib/aipe/aipe-install"
             install -D -m 755 "$gnome/aipe-update" "$root/usr/local/bin/aipe-update"
             install -D -m 644 "$gnome/aipe-update.desktop" "$root/usr/share/applications/aipe-update.desktop"
+            install -D -m 755 /src/tools/aipe-usb.py "$root/usr/local/bin/aipe-usb"
+            install -D -m 755 "$gnome/aipe-clip" "$root/usr/local/bin/aipe-clip"
+            install -D -m 644 "$gnome/aipe-clip.desktop" "$root/usr/share/applications/aipe-clip.desktop"
+            install -D -m 644 "$gnome/aipe-clip.svg" "$root/usr/share/icons/hicolor/scalable/apps/aipe-clip.svg"
             install -D -m 644 "$gnome/aipe-update.service" "$root/etc/systemd/user/aipe-update.service"
             install -D -m 644 "$gnome/aipe-update.timer" "$root/etc/systemd/user/aipe-update.timer"
             mkdir -p "$root/etc/systemd/user/timers.target.wants" "$root/usr/local/share/aipe"
@@ -105,6 +109,8 @@ docker run --rm --privileged "$@" \
             install -D -m 644 "$gnome/aipe-wallpaper.png" "$root/usr/share/backgrounds/aipe/aipe-wallpaper.png"
             install -D -m 644 "$gnome/plymouthd.conf" "$root/etc/plymouth/plymouthd.conf"
             install -D -m 644 "$gnome/initramfs-modules" "$root/etc/initramfs-tools/modules"
+            install -D -m 755 "$gnome/initramfs-usb-tools-hook" "$root/etc/initramfs-tools/hooks/aipe-usb-tools"
+            install -D -m 755 "$gnome/initramfs-self-upgrade" "$root/etc/initramfs-tools/scripts/live-premount/aipe-self-upgrade"
             install -D -m 755 "$gnome/initramfs-persistence-rw" "$root/etc/initramfs-tools/scripts/live-realpremount/aipe-persistence-rw"
             install -D -m 755 "$gnome/aipe-usb-persist" "$root/usr/local/lib/aipe/aipe-usb-persist"
             install -D -m 644 "$gnome/aipe-usb-persist.service" "$root/etc/systemd/system/aipe-usb-persist.service"
@@ -137,6 +143,8 @@ EOF
             if [ -d "$root/usr/share/icons/AIPE-Live/scalable/apps" ]; then
                 install -D -m 644 "$gnome/workbuddy.svg" \
                     "$root/usr/share/icons/AIPE-Live/scalable/apps/workbuddy.svg"
+                install -D -m 644 "$gnome/aipe-clip.svg" \
+                    "$root/usr/share/icons/AIPE-Live/scalable/apps/aipe-clip.svg"
             fi
             install -D -m 644 "$gnome/aipe-fixtures.service" "$root/etc/systemd/system/aipe-fixtures.service"
             mkdir -p "$root/etc/systemd/system/graphical.target.wants"

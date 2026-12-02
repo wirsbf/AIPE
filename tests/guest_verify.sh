@@ -8,9 +8,9 @@ echo "AIPE_VERSION=$(cat /usr/local/share/aipe/version 2>/dev/null || echo MISSI
 
 echo "=== [1/8] Verify required binaries & configs ==="
 for bin in \
-  aipe-rescue aipe-linux-mvp aipe-workbuddy aipe-update dsh \
+  aipe-rescue aipe-linux-mvp aipe-workbuddy aipe-update aipe-clip aipe-usb dsh \
   plymouth chntpw reged dislocker hivexget hivexml hivexsh usbmuxd idevicepair \
-  ddrescue smartctl nvme gparted testdisk photorec tesseract swtpm \
+  ddrescue smartctl nvme gparted testdisk photorec tesseract swtpm qrencode wl-copy \
   qemu-system-x86_64 guestfish lvm mdadm cryptsetup ibus-daemon; do
   p=$(command -v "$bin" || true)
   if [ -z "$p" ]; then
@@ -20,6 +20,7 @@ for bin in \
 done
 test -f /home/user/.dsh/AGENTS.md || test -f /etc/skel/.dsh/AGENTS.md
 test -f /usr/share/applications/workbuddy.desktop
+test -f /usr/share/applications/aipe-clip.desktop
 test -f /usr/share/applications/deepseek-harness.desktop
 test -x /usr/local/lib/aipe/aipe-usb-persist
 test -f /etc/systemd/system/aipe-usb-persist.service

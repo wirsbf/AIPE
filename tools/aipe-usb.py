@@ -10,6 +10,7 @@ Partition layout on target USB drive:
 
 import argparse
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -148,6 +149,41 @@ def build_sfdisk_append_p3_script(base_dump: str, device: Path, p3_start_sector:
     return "\n".join(lines) + "\n"
 
 
+def _sha256_file(path: Path) -> str:
+    with path.open("rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()
+
+
+def detect_live_boot_usb() -> dict | None:
+    """Detect whether we are currently running from an AIPE dual-partition Live USB."""
+    if not shutil.which("findmnt"):
+        return None
+    src = run_cmd(["findmnt", "-nr", "-o", "SOURCE", "/run/live/medium"], check=False, timeout=5)
+    if src.returncode != 0 or not src.stdout.strip():
+        return None
+    medium_part = Path(src.stdout.strip().splitlines()[0])
+    if not medium_part.is_block_device():
+        return None
+    pk = run_cmd(["lsblk", "-no", "PKNAME", str(medium_part)], check=False, timeout=5)
+    disk_name = pk.stdout.strip().splitlines()[0] if pk.returncode == 0 and pk.stdout.strip() else ""
+    disk_dev = Path(f"/dev/{disk_name}") if disk_name else medium_part
+    p3_part = None
+    ls_res = run_cmd(["lsblk", "-ln", "-o", "PATH,LABEL,PARTLABEL", str(disk_dev)], check=False, timeout=5)
+    for ln in ls_res.stdout.splitlines():
+        cols = ln.split()
+        if cols and cols[0] != str(disk_dev) and ("persistence" in cols[1:] or "AIPE_PERSIST" in cols[1:]):
+            p3_part = Path(cols[0])
+            break
+    cmdline = Path("/proc/cmdline").read_text(errors="replace") if Path("/proc/cmdline").is_file() else ""
+    return {
+        "disk": str(disk_dev),
+        "mediumPart": str(medium_part),
+        "persistPart": str(p3_part) if p3_part else None,
+        "dualPartition": p3_part is not None,
+        "persistenceActive": Path("/mnt/aipe-usb").is_dir() and bool(re.search(r"\bpersistence\b", cmdline)),
+    }
+
+
 def merge_base_iso_with_p3(iso_dump: str, iso_dev: Path, target_dev: Path, p3_dump_line: str) -> str:
     """Rewrite GPT script combining new base ISO p1/p2 with preserved Partition 3 entry."""
     iso_p1 = re.escape(str(_partition_path(iso_dev, 1)))
@@ -169,6 +205,25 @@ def merge_base_iso_with_p3(iso_dump: str, iso_dev: Path, target_dev: Path, p3_du
 
     # Normalize existing p3 dump line to target p3 device path while keeping start/size/uuid/type/name
     normalized_p3 = re.sub(r"^\S+\s*:", f"{tgt_p3} :", p3_dump_line.strip())
+    out_lines.append(normalized_p3)
+    return "\n".join(out_lines) + "\n"
+
+
+def build_templated_self_upgrade_sfdisk(iso_dump: str, iso_dev: Path, p3_dump_line: str) -> str:
+    """Build device-name-independent sfdisk script with __DISK_DEV__ / __P*_DEV__ placeholders."""
+    iso_p1 = re.escape(str(_partition_path(iso_dev, 1)))
+    iso_p2 = re.escape(str(_partition_path(iso_dev, 2)))
+    out_lines = []
+    for ln in iso_dump.splitlines():
+        if ln.startswith("last-lba:"):
+            continue
+        if ln.startswith("device:"):
+            out_lines.append("device: __DISK_DEV__")
+            continue
+        ln = re.sub(rf"^{iso_p1}\b", "__P1_DEV__", ln)
+        ln = re.sub(rf"^{iso_p2}\b", "__P2_DEV__", ln)
+        out_lines.append(ln)
+    normalized_p3 = re.sub(r"^\S+\s*:", "__P3_DEV__ :", p3_dump_line.strip())
     out_lines.append(normalized_p3)
     return "\n".join(out_lines) + "\n"
 
@@ -418,11 +473,87 @@ def cmd_upgrade_apps(args) -> int:
     return 0
 
 
+def cmd_live_status(_args) -> int:
+    live = detect_live_boot_usb()
+    disks = _inspect_usb_candidates()
+    print(json.dumps({"liveUsb": live, "usbDisks": disks}, ensure_ascii=False, indent=2))
+    return 0
+
+
+def cmd_stage_self_upgrade(args) -> int:
+    """Stage a verified base ISO into Partition 3 (.aipe-upgrade/) for unmounted initramfs flash on reboot."""
+    new_iso = Path(args.iso).resolve(strict=True)
+    disk = Path(args.disk) if args.disk else None
+    if disk is None:
+        live = detect_live_boot_usb()
+        if not live or not live.get("dualPartition"):
+            raise RuntimeError("Not booted from a dual-partition AIPE USB drive; specify --disk explicitly")
+        disk = Path(live["disk"])
+    else:
+        _verify_target_device(disk, allow_file_image=disk.is_file())
+
+    stage_base = Path(args.stage_dir).resolve() if args.stage_dir else Path("/mnt/aipe-usb")
+    if not stage_base.is_dir():
+        raise RuntimeError(f"Writable Partition 3 workspace not available at {stage_base} (boot with AIPE Live Persistence or pass --stage-dir)")
+
+    old_dump = run_cmd(["sfdisk", "--dump", str(disk)], timeout=20).stdout
+    p3_line, p3_start = _extract_p3_dump_line(old_dump)
+    iso_bytes = new_iso.stat().st_size
+    if iso_bytes > (p3_start * 512) - 1024 * 1024:
+        raise ValueError(
+            f"New ISO ({iso_bytes // (1024 * 1024)} MiB) exceeds reserved space before Partition 3 (sector {p3_start})"
+        )
+    iso_layout = json.loads(run_cmd(["sfdisk", "--json", str(new_iso)], timeout=15).stdout)["partitiontable"]
+    if iso_layout.get("label") != "gpt" or len(iso_layout.get("partitions", [])) < 2:
+        raise ValueError(f"ISO does not contain a valid GPT+EFI layout: {new_iso}")
+
+    up_dir = stage_base / ".aipe-upgrade"
+    up_dir.mkdir(parents=True, exist_ok=True)
+    free_bytes = shutil.disk_usage(up_dir).free
+    if free_bytes < iso_bytes + 64 * 1024 * 1024:
+        raise RuntimeError(f"Insufficient free space in {up_dir} ({free_bytes // (1024*1024)} MiB)")
+
+    iso_dump = run_cmd(["sfdisk", "--dump", str(new_iso)], timeout=20).stdout
+    templated_sfdisk = build_templated_self_upgrade_sfdisk(iso_dump, new_iso, p3_line)
+    iso_sha = _sha256_file(new_iso)
+
+    pending_iso = up_dir / "pending.iso"
+    tmp_iso = up_dir / ".pending.iso.part"
+    shutil.copyfile(new_iso, tmp_iso)
+    with tmp_iso.open("rb") as fh:
+        os.fsync(fh.fileno())
+    os.replace(tmp_iso, pending_iso)
+
+    (up_dir / "pending.sfdisk").write_text(templated_sfdisk, encoding="utf-8")
+    meta_text = (
+        f"EXPECTED_SHA256={iso_sha}\n"
+        f"EXPECTED_SIZE={iso_bytes}\n"
+        f"P3_START_SECTOR={p3_start}\n"
+        f"REFRESH_DSH={1 if args.refresh_dsh else 0}\n"
+    )
+    (up_dir / "pending.meta").write_text(meta_text, encoding="utf-8")
+    if os.geteuid() == 0:
+        for f in (up_dir, pending_iso, up_dir / "pending.sfdisk", up_dir / "pending.meta"):
+            os.chown(f, 1000, 1000)
+
+    print(json.dumps({
+        "stagedSelfUpgrade": True,
+        "disk": str(disk),
+        "stageDir": str(up_dir),
+        "expectedSha256": iso_sha,
+        "expectedSize": iso_bytes,
+        "p3StartSector": p3_start,
+        "refreshDshOverlay": bool(args.refresh_dsh),
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="subcmd", required=True)
 
     sub.add_parser("list", help="List removable USB disks")
+    sub.add_parser("live-status", help="Inspect current Live USB dual-partition status and removable disks")
 
     p_inst = sub.add_parser("install", help="Flash base ISO and create Partition 3 (AIPE_PERSIST)")
     p_inst.add_argument("iso", help="Path to aipe-live-amd64.iso")
@@ -443,6 +574,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_apps.add_argument("--dsh-dir", help="Updated DeepSeek Harness runtime directory")
     p_apps.add_argument("--workbuddy-deb", help="Updated WorkBuddy .deb package")
     p_apps.add_argument("--copy", nargs=2, action="append", metavar=("SRC", "REL_DEST"), help="Copy extra file/dir into /mnt/aipe-apps/<REL_DEST>")
+
+    p_stg = sub.add_parser("stage-self-upgrade", help="Stage verified ISO onto Partition 3 for clean unmounted initramfs upgrade on reboot")
+    p_stg.add_argument("iso", help="Path to verified newer aipe-live-amd64.iso")
+    p_stg.add_argument("--disk", help="Override target USB disk (auto-detected when booted from Live USB)")
+    p_stg.add_argument("--stage-dir", help="Override writable Partition 3 data dir (defaults to /mnt/aipe-usb)")
+    p_stg.add_argument("--refresh-dsh", action="store_true", help="Clear old DSH overlay after self-upgrade so new base DSH activates")
     return p
 
 
@@ -451,9 +588,11 @@ def main() -> int:
     args = parser.parse_args()
     handlers = {
         "list": cmd_list,
+        "live-status": cmd_live_status,
         "install": cmd_install,
         "upgrade-base": cmd_upgrade_base,
         "upgrade-apps": cmd_upgrade_apps,
+        "stage-self-upgrade": cmd_stage_self_upgrade,
     }
     try:
         return handlers[args.subcmd](args)

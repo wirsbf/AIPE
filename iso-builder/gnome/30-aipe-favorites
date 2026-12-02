@@ -1,2 +1,2 @@
 [org/gnome/shell]
-favorite-apps=['deepseek-harness.desktop', 'workbuddy.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.DiskUtility.desktop', 'org.gnome.Console.desktop']
+favorite-apps=['deepseek-harness.desktop', 'workbuddy.desktop', 'aipe-clip.desktop', 'org.gnome.Nautilus.desktop', 'org.gnome.DiskUtility.desktop', 'org.gnome.Console.desktop']

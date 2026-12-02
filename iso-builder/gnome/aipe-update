@@ -169,6 +169,23 @@ def fetch_iso(release, folder, token):
                 staged.unlink(missing_ok=True)
 
 
+USB_DATA_ISOS = Path('/mnt/aipe-usb/isos')
+USB_UPGRADE_RESULT = Path('/mnt/aipe-usb/.aipe-upgrade/last-result.txt')
+
+
+def default_download_dir(config):
+    configured = config.get('directory')
+    if configured:
+        return configured
+    if Path('/mnt/aipe-usb').is_dir() and os.access('/mnt/aipe-usb', os.W_OK):
+        try:
+            USB_DATA_ISOS.mkdir(parents=True, exist_ok=True)
+            return str(USB_DATA_ISOS)
+        except OSError:
+            pass
+    return None
+
+
 def check(config, progress):
     current = VERSION_FILE.read_text(encoding='utf-8').strip()
     token = config.get('token')
@@ -178,11 +195,25 @@ def check(config, progress):
     if release is False:
         return None, '当前已是最新稳定版。'
     tag = release[0]
-    if not config.get('directory'):
+    dl_dir = default_download_dir(config)
+    if not dl_dir:
         return f'{tag}:available', f'发现新版 {tag}。选择一个目录后即可自动下载。'
     progress(f'正在下载并校验 {tag}…')
-    path = fetch_iso(release, Path(config['directory']), token)
+    path = fetch_iso(release, Path(dl_dir), token)
     return f'{tag}:downloaded:{path}', f'新版 {tag} 已通过 SHA-256 校验。\n{path}'
+
+
+def stage_self_upgrade_iso(iso_path: Path, *, refresh_dsh: bool = True) -> dict:
+    """Invoke aipe-usb stage-self-upgrade via pkexec/sudo to prepare unmounted initramfs flash."""
+    cmd = ['/usr/local/bin/aipe-usb', 'stage-self-upgrade', str(iso_path)]
+    if refresh_dsh:
+        cmd.append('--refresh-dsh')
+    if os.geteuid() != 0:
+        cmd = ['pkexec', *cmd]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=600)
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or f'暂存升级失败（退出码 {proc.returncode}）')
+    return json.loads(proc.stdout)
 
 
 def scheduled():
@@ -245,13 +276,38 @@ def desktop():
         for button in (choose_folder, clear_folder, check_now):
             actions.append(button)
         content.append(actions)
+
+        self_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        refresh_dsh_chk = Gtk.CheckButton(label='升级底座时同步刷新 DeepSeek Harness 叠层（保留 API Key 与 WorkBuddy）')
+        refresh_dsh_chk.set_active(True)
+        self_box.append(refresh_dsh_chk)
+
+        self_row = Gtk.Box(spacing=8)
+        pick_local_iso = Gtk.Button(label='选本地 ISO 自升级…')
+        apply_downloaded = Gtk.Button(label='用已下载 ISO 自升级并重启')
+        apply_downloaded.set_sensitive(False)
+        reboot_now = Gtk.Button(label='立即重启应用升级')
+        reboot_now.set_sensitive(False)
+        for button in (pick_local_iso, apply_downloaded, reboot_now):
+            self_row.append(button)
+        self_box.append(self_row)
+        content.append(self_box)
+
         status = Gtk.Label(xalign=0, wrap=True, selectable=True)
         content.append(status)
+
+        downloaded_iso = {'path': None}
+        if USB_UPGRADE_RESULT.is_file():
+            try:
+                status.set_label(f'上次重启自升级记录：{USB_UPGRADE_RESULT.read_text(errors="replace").strip()}')
+            except OSError:
+                pass
 
         def refresh():
             placeholder = 'GitHub 令牌已保存' if config.get('token') else 'GitHub 只读令牌'
             token_entry.set_property('placeholder-text', placeholder)
-            folder_label.set_label(config.get('directory') or '自动下载目录未设置')
+            eff_dir = default_download_dir(config)
+            folder_label.set_label(eff_dir or '自动下载目录未设置（持久化启动默认存至 /mnt/aipe-usb/isos）')
             clear_token.set_sensitive(bool(config.get('token')))
             clear_folder.set_sensitive(bool(config.get('directory')))
 
@@ -261,19 +317,54 @@ def desktop():
             snapshot = config.copy()
             application.hold()
 
-            def finish(message):
+            def finish(key, message):
                 window.set_sensitive(True)
                 status.set_label(message)
+                if key and ':downloaded:' in key:
+                    iso_p = Path(key.split(':downloaded:', 1)[1])
+                    downloaded_iso['path'] = iso_p
+                    apply_downloaded.set_sensitive(True)
                 application.release()
 
             def work():
+                key = None
                 try:
-                    _, message = check(snapshot, lambda text: GLib.idle_add(status.set_label, text))
+                    key, message = check(snapshot, lambda text: GLib.idle_add(status.set_label, text))
                 except (HTTPException, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                     message = display_error(error)
-                GLib.idle_add(finish, message)
+                GLib.idle_add(finish, key, message)
 
             Thread(target=work, daemon=True).start()
+
+        def stage_iso(iso_path: Path):
+            if not Path('/mnt/aipe-usb').is_dir():
+                status.set_label('当前未处于双分区持久化模式（缺少 /mnt/aipe-usb），请从「AIPE Live (Persistence)」启动或在外部 Linux 用 tools/aipe-usb.py upgrade-base。')
+                return
+            window.set_sensitive(False)
+            status.set_label(f'正在校验并暂存 {iso_path.name} 至 U 盘持久化分区…')
+            refresh_dsh = refresh_dsh_chk.get_active()
+            application.hold()
+
+            def finish_stage(err_msg, meta):
+                window.set_sensitive(True)
+                if err_msg:
+                    status.set_label(err_msg)
+                else:
+                    reboot_now.set_sensitive(True)
+                    status.set_label(
+                        f"自升级已就绪（{meta['expectedSize'] // (1024*1024)} MiB, SHA-256 {meta['expectedSha256'][:12]}…）。\n"
+                        '点击「立即重启应用升级」，将在下次引导挂载系统前安全无损刷入底座并保留第 3 分区数据。'
+                    )
+                application.release()
+
+            def work_stage():
+                try:
+                    meta = stage_self_upgrade_iso(iso_path, refresh_dsh=refresh_dsh)
+                    GLib.idle_add(finish_stage, '', meta)
+                except (OSError, RuntimeError, ValueError, json.JSONDecodeError, subprocess.SubprocessError) as err:
+                    GLib.idle_add(finish_stage, str(err), None)
+
+            Thread(target=work_stage, daemon=True).start()
 
         def change(key, value=None):
             updated = config.copy()
@@ -314,11 +405,31 @@ def desktop():
             chooser.connect('response', selected)
             chooser.show()
 
+        def select_local_iso(_button):
+            chooser = Gtk.FileChooserNative(title='选择用于升级的 AIPE ISO 镜像', transient_for=window,
+                                            action=Gtk.FileChooserAction.OPEN)
+
+            def selected(dialog, response):
+                if response == Gtk.ResponseType.ACCEPT:
+                    path = dialog.get_file().get_path()
+                    if path:
+                        stage_iso(Path(path))
+                dialog.destroy()
+
+            chooser.connect('response', selected)
+            chooser.show()
+
+        def trigger_reboot(_button):
+            subprocess.run(['systemctl', 'reboot'], check=False)
+
         save_token.connect('clicked', store_token)
         clear_token.connect('clicked', lambda _: change('token'))
         choose_folder.connect('clicked', select_folder)
         clear_folder.connect('clicked', lambda _: change('directory'))
         check_now.connect('clicked', start_check)
+        pick_local_iso.connect('clicked', select_local_iso)
+        apply_downloaded.connect('clicked', lambda _: downloaded_iso['path'] and stage_iso(downloaded_iso['path']))
+        reboot_now.connect('clicked', trigger_reboot)
         refresh()
         window.present()
 

@@ -1,0 +1,139 @@
+#!/bin/sh
+# Apply a staged AIPE base-ISO upgrade cleanly in initramfs before live-boot mounts /run/live/medium.
+PREREQ="udev"
+prereqs() { echo "$PREREQ"; }
+case "${1:-}" in
+    prereqs)
+        prereqs
+        exit 0
+        ;;
+esac
+
+command -v sfdisk >/dev/null 2>&1 || exit 0
+udevadm settle --timeout=6 2>/dev/null || true
+
+target_disk=""
+p1_dev=""
+p2_dev=""
+p3_dev=""
+
+for sys_disk in /sys/block/sd* /sys/block/nvme*; do
+    [ -d "$sys_disk" ] || continue
+    dname=${sys_disk##*/}
+    dpath="/dev/$dname"
+    cand_p1=""
+    cand_p2=""
+    cand_p3=""
+    for sp in "$sys_disk"/"$dname"*; do
+        [ -e "$sp/partition" ] || continue
+        pdev="/dev/${sp##*/}"
+        lbl=$(blkid -s LABEL -o value "$pdev" 2>/dev/null || true)
+        plbl=$(blkid -s PARTLABEL -o value "$pdev" 2>/dev/null || true)
+        pnum=$(cat "$sp/partition" 2>/dev/null || true)
+        if [ "$pnum" = "1" ] && [ "$lbl" = "AIPE_LINUX_MVP" ]; then
+            cand_p1=$pdev
+        elif [ "$pnum" = "2" ]; then
+            cand_p2=$pdev
+        fi
+        if [ "$plbl" = "AIPE_PERSIST" ] || [ "$lbl" = "persistence" ]; then
+            cand_p3=$pdev
+        fi
+    done
+    if [ -n "$cand_p1" ] && [ -n "$cand_p3" ]; then
+        target_disk=$dpath
+        p1_dev=$cand_p1
+        p2_dev=${cand_p2:-}
+        p3_dev=$cand_p3
+        break
+    fi
+done
+
+[ -n "$target_disk" ] && [ -n "$p3_dev" ] || exit 0
+
+up_mnt="/tmp/aipe-up-mnt"
+mkdir -p "$up_mnt"
+blockdev --setrw "$target_disk" 2>/dev/null || true
+blockdev --setrw "$p3_dev" 2>/dev/null || true
+if ! mount -o ro "$p3_dev" "$up_mnt" 2>/dev/null; then
+    blockdev --setro "$p3_dev" 2>/dev/null || true
+    blockdev --setro "$target_disk" 2>/dev/null || true
+    exit 0
+fi
+
+up_dir="$up_mnt/aipe-data/.aipe-upgrade"
+if [ ! -f "$up_dir/pending.meta" ] || [ ! -f "$up_dir/pending.iso" ] || [ ! -f "$up_dir/pending.sfdisk" ]; then
+    umount "$up_mnt" 2>/dev/null || true
+    blockdev --setro "$p3_dev" 2>/dev/null || true
+    blockdev --setro "$target_disk" 2>/dev/null || true
+    exit 0
+fi
+
+# shellcheck disable=SC1091
+. "$up_dir/pending.meta"
+
+clear_pending_with_note() {
+    msg=$1
+    umount "$up_mnt" 2>/dev/null || true
+    if mount -o rw "$p3_dev" "$up_mnt" 2>/dev/null; then
+        mkdir -p "$up_mnt/aipe-data/.aipe-upgrade"
+        printf '%s\n' "$msg" > "$up_mnt/aipe-data/.aipe-upgrade/last-result.txt" || true
+        rm -f "$up_mnt/aipe-data/.aipe-upgrade/pending.meta" \
+              "$up_mnt/aipe-data/.aipe-upgrade/pending.sfdisk" \
+              "$up_mnt/aipe-data/.aipe-upgrade/pending.iso" 2>/dev/null || true
+        sync
+        umount "$up_mnt" 2>/dev/null || true
+    fi
+    blockdev --setro "$p3_dev" 2>/dev/null || true
+    blockdev --setro "$target_disk" 2>/dev/null || true
+}
+
+mem_avail_kb=$(awk '/MemAvailable:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)
+need_kb=$(( (EXPECTED_SIZE / 1024) + 262144 ))
+if [ "$mem_avail_kb" -lt "$need_kb" ]; then
+    clear_pending_with_note "FAILED: insufficient RAM for initramfs self-upgrade (avail=${mem_avail_kb}KB < need=${need_kb}KB)"
+    exit 0
+fi
+
+echo "[AIPE] Self-upgrade staged on $target_disk; copying verified ISO into RAM..." > /dev/console
+cp "$up_dir/pending.iso" /tmp/pending.iso
+cp "$up_dir/pending.sfdisk" /tmp/pending.sfdisk
+sync
+
+actual_sha=$(sha256sum /tmp/pending.iso | awk '{print $1}')
+actual_sz=$(wc -c < /tmp/pending.iso)
+if [ "$actual_sha" != "$EXPECTED_SHA256" ] || [ "$actual_sz" != "$EXPECTED_SIZE" ]; then
+    rm -f /tmp/pending.iso /tmp/pending.sfdisk
+    clear_pending_with_note "FAILED: checksum/size mismatch ($actual_sha / $actual_sz)"
+    exit 0
+fi
+
+# Fully unmount Partition 3 before dd + sfdisk so zero partitions on target_disk are busy.
+umount "$up_mnt" 2>/dev/null || true
+
+echo "[AIPE] Flashing updated base OS onto $target_disk (preserving AIPE_PERSIST)..." > /dev/console
+dd if=/tmp/pending.iso of="$target_disk" bs=4M conv=fsync 2>/dev/console
+sed -e "s|__DISK_DEV__|$target_disk|g" \
+    -e "s|__P1_DEV__|$p1_dev|g" \
+    -e "s|__P2_DEV__|${p2_dev}|g" \
+    -e "s|__P3_DEV__|$p3_dev|g" /tmp/pending.sfdisk | sfdisk --no-reread "$target_disk" >/dev/console 2>&1
+sync
+blockdev --rereadpt "$target_disk" 2>/dev/null || true
+udevadm settle --timeout=6 2>/dev/null || true
+
+blockdev --setrw "$target_disk" 2>/dev/null || true
+blockdev --setrw "$p3_dev" 2>/dev/null || true
+if mount -o rw "$p3_dev" "$up_mnt" 2>/dev/null; then
+    rm -f "$up_mnt/aipe-data/.aipe-upgrade/pending.meta" \
+          "$up_mnt/aipe-data/.aipe-upgrade/pending.sfdisk" \
+          "$up_mnt/aipe-data/.aipe-upgrade/pending.iso" 2>/dev/null || true
+    if [ "${REFRESH_DSH:-0}" = "1" ]; then
+        rm -rf "$up_mnt/opt/rw/aipe/deepseek-harness" 2>/dev/null || true
+    fi
+    printf 'OK: self-upgraded base ISO (%s)\n' "$EXPECTED_SHA256" > "$up_mnt/aipe-data/.aipe-upgrade/last-result.txt"
+    sync
+    umount "$up_mnt" 2>/dev/null || true
+fi
+rm -f /tmp/pending.iso /tmp/pending.sfdisk
+echo "[AIPE] Base OS self-upgrade complete; rebooting into new version..." > /dev/console
+sleep 1
+reboot -f

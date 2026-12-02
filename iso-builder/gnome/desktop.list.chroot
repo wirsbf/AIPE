@@ -54,6 +54,7 @@ openssl
 partclone
 plymouth
 python3-gi
+qrencode
 qemu-system-gui
 rime-data-luna-pinyin
 smartmontools
@@ -67,6 +68,7 @@ usbmuxd
 user-setup
 wimtools
 wireless-regdb
+wl-clipboard
 wpasupplicant
 xfsprogs
 xserver-xorg-core

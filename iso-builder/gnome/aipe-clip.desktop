@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=AIPE 扫码快传
+Comment=局域网或手机 USB 共享扫码传输密钥、恢复口令与剪贴板
+Exec=/usr/local/bin/aipe-clip
+Icon=aipe-clip
+Terminal=false
+Categories=Utility;

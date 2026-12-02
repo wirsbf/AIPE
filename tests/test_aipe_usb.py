@@ -123,6 +123,22 @@ class AipeUsbTests(unittest.TestCase):
                 fh.seek(p3_start)
                 self.assertEqual(fh.read(4096), p3_head_before)
 
+            # Stage self-upgrade targeting usb image and verify templated sfdisk & checksum metadata
+            stage_root = w / "mnt_aipe_usb"
+            stage_root.mkdir()
+            ns_stg = type("Args", (), {"iso": str(iso2), "disk": str(usb), "stage_dir": str(stage_root), "refresh_dsh": True})()
+            self.assertEqual(aipe_usb.cmd_stage_self_upgrade(ns_stg), 0)
+            up_dir = stage_root / ".aipe-upgrade"
+            self.assertTrue((up_dir / "pending.iso").is_file())
+            meta = (up_dir / "pending.meta").read_text(encoding="utf-8")
+            self.assertIn("REFRESH_DSH=1", meta)
+            self.assertIn(f"EXPECTED_SIZE={iso2.stat().st_size}", meta)
+            tmpl = (up_dir / "pending.sfdisk").read_text(encoding="utf-8")
+            self.assertIn("device: __DISK_DEV__", tmpl)
+            self.assertIn("__P1_DEV__ :", tmpl)
+            self.assertIn("__P3_DEV__ :", tmpl)
+            self.assertIn(p3_uuid_before, tmpl)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""AIPE LAN/USB-tether QR quick transfer tool for API keys, recovery keys, and clipboard."""
+
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import html
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from threading import Lock, Thread
+from urllib.parse import parse_qs, urlparse
+
+MAX_BODY_BYTES = 262_144
+KEYS_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "aipe" / "keys"
+REPORTS_DIR = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "aipe" / "reports"
+KEY_NAME_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+
+
+def list_ipv4_interfaces() -> list[dict]:
+    """Return active non-loopback IPv4 interfaces prioritized by USB tethering / LAN."""
+    results: list[dict] = []
+    if shutil.which("ip"):
+        proc = subprocess.run(["ip", "-j", "-4", "addr", "show", "up"], capture_output=True, text=True, check=False, timeout=5)
+        if proc.returncode == 0 and proc.stdout.strip():
+            try:
+                for iface in json.loads(proc.stdout):
+                    ifname = iface.get("ifname", "")
+                    if not ifname or ifname == "lo" or ifname.startswith(("docker", "virbr", "veth", "br-")):
+                        continue
+                    for addr in iface.get("addr_info", []):
+                        ip = addr.get("local")
+                        if ip and not ip.startswith("127."):
+                            kind = "usb" if ifname.startswith(("usb", "enx", "eth")) and "usb" in ifname.lower() or ifname.startswith("usb") or ifname.startswith("enx") else ("wifi" if ifname.startswith("wl") else "lan")
+                            results.append({"ifname": ifname, "ip": ip, "kind": kind})
+            except json.JSONDecodeError:
+                pass
+    if not results:
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sock.connect(("192.0.2.1", 80))
+            ip = sock.getsockname()[0]
+            sock.close()
+            if ip and not ip.startswith("127."):
+                results.append({"ifname": "default", "ip": ip, "kind": "lan"})
+        except OSError:
+            pass
+    priority = {"usb": 0, "wifi": 1, "lan": 2}
+    results.sort(key=lambda item: (priority.get(item["kind"], 9), item["ifname"]))
+    return results
+
+
+def copy_to_system_clipboard(text: str) -> str:
+    """Write text to the desktop clipboard using wl-copy, xclip, or xsel."""
+    for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+        if shutil.which(cmd[0]):
+            proc = subprocess.run(cmd, input=text, text=True, capture_output=True, check=False, timeout=5)
+            if proc.returncode == 0:
+                return cmd[0]
+    return "in_process"
+
+
+def save_secret_keyfile(name_hint: str, secret_text: str, *, keys_dir: Path | None = None) -> Path:
+    """Atomically store received secret with strict 0600 permissions inside aipe keys dir."""
+    target_dir = keys_dir or KEYS_DIR
+    target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(target_dir, 0o700)
+    stem = KEY_NAME_RE.sub("-", (name_hint or "secret").strip()).strip(".-") or "secret"
+    if not stem.endswith((".key", ".txt")):
+        stem = f"{stem}.key"
+    dest = target_dir / stem
+    fd, tmp_name = tempfile.mkstemp(prefix=".aipe-key-", dir=target_dir)
+    try:
+        os.chmod(tmp_name, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(secret_text)
+        os.replace(tmp_name, dest)
+    except Exception:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+    return dest
+
+
+def generate_qr_file(url: str, output_path: Path) -> bool:
+    """Render a crisp PNG QR image using qrencode when installed."""
+    if not shutil.which("qrencode"):
+        return False
+    proc = subprocess.run(
+        ["qrencode", "-s", "8", "-m", "2", "-t", "PNG", "-o", str(output_path), url],
+        capture_output=True, check=False, timeout=10,
+    )
+    return proc.returncode == 0 and output_path.is_file()
+
+
+def render_mobile_html(token: str, shared_text: str, status_msg: str = "") -> str:
+    esc_token = html.escape(token, quote=True)
+    esc_shared = html.escape(shared_text)
+    esc_status = html.escape(status_msg)
+    notice_html = f'<div class="ok">{esc_status}</div>' if status_msg else ""
+    shared_block = ""
+    if shared_text:
+        shared_block = f'''
+        <section class="card">
+          <h2>来自救援电脑的诊断输出</h2>
+          <textarea id="shared" readonly rows="7">{esc_shared}</textarea>
+          <button type="button" onclick="copyShared()">复制全部内容</button>
+        </section>'''
+    return f'''<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AIPE 扫码快传</title>
+<style>
+  body{{font-family:system-ui,-apple-system,sans-serif;background:#111318;color:#eef1f6;margin:0;padding:16px;}}
+  .wrap{{max-width:520px;margin:0 auto;display:flex;flex-direction:column;gap:14px;}}
+  .card{{background:#1b1f27;border:1px solid #2d3340;border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:10px;}}
+  h1{{font-size:20px;margin:0;}} h2{{font-size:15px;margin:0;color:#9fb4ff;}}
+  textarea,input,select{{width:100%;box-sizing:border-box;background:#0f1218;color:#fff;border:1px solid #353d4d;border-radius:10px;padding:10px;font-size:15px;}}
+  button{{background:#3b82f6;color:#fff;border:none;border-radius:10px;padding:12px;font-size:15px;font-weight:600;cursor:pointer;}}
+  button.sec{{background:#2c3342;}}
+  .row{{display:flex;gap:8px;align-items:center;}}
+  .ok{{background:#133524;border:1px solid #238636;color:#7ee787;padding:10px;border-radius:10px;font-size:14px;}}
+  .hint{{font-size:12px;color:#9ca3af;margin:0;}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>AIPE 局域网 / USB 快传</h1>
+  {notice_html}
+  <form class="card" method="POST" action="/send">
+    <h2>发送到救援电脑</h2>
+    <input type="hidden" name="token" value="{esc_token}">
+    <textarea id="payload" name="text" rows="5" placeholder="粘贴 DeepSeek API Key、BitLocker 恢复密钥、密码或文本…" required></textarea>
+    <div class="row">
+      <select name="mode">
+        <option value="clipboard">写入电脑系统剪贴板（Ctrl+V 粘贴）</option>
+        <option value="keyfile">保存为 0600 密钥文件（不进聊天/剪贴板）</option>
+      </select>
+    </div>
+    <input type="text" name="keyname" placeholder="仅保存密钥文件时填写文件名，如 bitlocker.key">
+    <label class="hint"><input type="checkbox" name="mask" onchange="document.getElementById('payload').style.webkitTextSecurity=this.checked?'disc':'none'"> 掩码隐藏输入内容</label>
+    <button type="submit">安全发送到电脑</button>
+    <p class="hint">直连电脑本地服务，不经任何外部服务器。</p>
+  </form>
+  {shared_block}
+</div>
+<script>
+function copyShared() {{
+  const el = document.getElementById('shared');
+  el.select();
+  navigator.clipboard?.writeText(el.value);
+}}
+</script>
+</body>
+</html>'''
+
+
+class ClipBridgeState:
+    def __init__(self, *, keys_dir: Path | None = None, one_time: bool = True, on_receive=None):
+        self.lock = Lock()
+        self.token = secrets.token_urlsafe(18)
+        self.one_time = one_time
+        self.keys_dir = keys_dir
+        self.on_receive = on_receive
+        self.shared_text = ""
+        self.history: list[dict] = []
+
+    def rotate_token(self) -> str:
+        with self.lock:
+            self.token = secrets.token_urlsafe(18)
+            return self.token
+
+    def verify_token(self, candidate: str) -> bool:
+        with self.lock:
+            return bool(candidate) and secrets.compare_digest(candidate, self.token)
+
+    def handle_incoming(self, *, text: str, mode: str, keyname: str) -> dict:
+        if mode == "keyfile":
+            saved = save_secret_keyfile(keyname or "secret.key", text, keys_dir=self.keys_dir)
+            result = {"mode": "keyfile", "path": str(saved), "bytes": len(text.encode("utf-8"))}
+        else:
+            backend = copy_to_system_clipboard(text)
+            result = {"mode": "clipboard", "backend": backend, "bytes": len(text.encode("utf-8")), "text": text}
+        with self.lock:
+            self.history.append({"mode": result["mode"], "bytes": result["bytes"], "path": result.get("path")})
+            if self.one_time:
+                self.token = secrets.token_urlsafe(18)
+        if self.on_receive:
+            self.on_receive(result)
+        return result
+
+
+def make_handler(state: ClipBridgeState):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def _reply(self, code: int, body: str, content_type: str = "text/html; charset=utf-8"):
+            data = body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            parsed = urlparse(self.path)
+            qs = parse_qs(parsed.query)
+            tok = (qs.get("t") or [""])[0]
+            if not state.verify_token(tok):
+                self._reply(403, "<h3>无效或已过期的一次性口令（请在电脑端刷新二维码）</h3>")
+                return
+            msg = "已安全发送至救援电脑。" if qs.get("ok") else ""
+            with state.lock:
+                shared = state.shared_text
+            self._reply(200, render_mobile_html(tok, shared, msg))
+
+        def do_POST(self):
+            if urlparse(self.path).path != "/send":
+                self._reply(404, "Not found")
+                return
+            length = int(self.headers.get("Content-Length") or "0")
+            if length <= 0 or length > MAX_BODY_BYTES:
+                self._reply(400, "Invalid payload size")
+                return
+            raw = self.rfile.read(length).decode("utf-8", errors="replace")
+            form = parse_qs(raw, keep_blank_values=True)
+            tok = (form.get("token") or [""])[0]
+            if not state.verify_token(tok):
+                self._reply(403, "<h3>口令已失效，请重新扫码</h3>")
+                return
+            text = (form.get("text") or [""])[0]
+            if not text:
+                self._reply(400, "Empty payload")
+                return
+            mode = (form.get("mode") or ["clipboard"])[0]
+            keyname = (form.get("keyname") or ["secret.key"])[0]
+            res = state.handle_incoming(text=text, mode=mode, keyname=keyname)
+            detail = (
+                f"已加密权限(0600)保存至：{res['path']}"
+                if res["mode"] == "keyfile"
+                else f"已写入救援电脑系统剪贴板（{res['bytes']} 字节）"
+            )
+            with state.lock:
+                active_tok = state.token
+                shared = state.shared_text
+            self._reply(200, render_mobile_html(active_tok, shared, detail))
+
+    return Handler
+
+
+def start_server(state: ClipBridgeState, host: str = "0.0.0.0", port: int = 0) -> ThreadingHTTPServer:
+    srv = ThreadingHTTPServer((host, port), make_handler(state))
+    srv.daemon_threads = True
+    Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def run_cli(one_time: bool) -> int:
+    ifaces = list_ipv4_interfaces()
+    if not ifaces:
+        print("未检测到可用局域网或 USB 共享网卡，请先连接 Wi-Fi / 网线或开启手机 USB 网络共享。", file=sys.stderr)
+        return 1
+
+    def on_recv(res: dict):
+        if res["mode"] == "keyfile":
+            print(f"\n[AIPE 快传] 已写入 0600 密钥文件: {res['path']}")
+        else:
+            print(f"\n[AIPE 快传] 已写入系统剪贴板（{res['bytes']} 字节）")
+
+    state = ClipBridgeState(one_time=one_time, on_receive=on_recv)
+    srv = start_server(state)
+    port = srv.server_port
+    url = f"http://{ifaces[0]['ip']}:{port}/?t={state.token}"
+    print(f"网卡 {ifaces[0]['ifname']} ({ifaces[0]['ip']}) 地址:\n  {url}\n")
+    if shutil.which("qrencode"):
+        subprocess.run(["qrencode", "-t", "UTF8", url], check=False)
+    print("按 Ctrl+C 停止快传服务…")
+    try:
+        import time
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        srv.shutdown()
+        return 0
+
+
+def run_desktop() -> int:
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gdk, GLib, Gtk
+
+    app = Gtk.Application(application_id="io.github.wirsbf.AipeClip")
+
+    def activate(application):
+        if application.get_active_window():
+            application.get_active_window().present()
+            return
+
+        window = Gtk.ApplicationWindow(application=application, title="AIPE 扫码快传（密钥 / 剪贴板）", default_width=480)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
+        window.set_child(box)
+
+        ifaces = list_ipv4_interfaces()
+        iface_labels = [f"{i['ifname']} — {i['ip']} ({i['kind'].upper()})" for i in ifaces] or ["未检测到可用网卡（请先连网或 USB 共享）"]
+        model = Gtk.StringList.new(iface_labels)
+        iface_dd = Gtk.DropDown(model=model)
+        row_net = Gtk.Box(spacing=8)
+        row_net.append(iface_dd)
+        refresh_net_btn = Gtk.Button(label="刷新网卡")
+        rotate_btn = Gtk.Button(label="刷新二维码")
+        row_net.append(refresh_net_btn)
+        row_net.append(rotate_btn)
+        box.append(row_net)
+
+        qr_pic = Gtk.Picture()
+        qr_pic.set_size_request(240, 240)
+        qr_pic.set_can_shrink(True)
+        box.append(qr_pic)
+
+        url_label = Gtk.Label(xalign=0, wrap=True, selectable=True)
+        box.append(url_label)
+
+        one_time_chk = Gtk.CheckButton(label="一次性安全令牌（收到一条密钥后自动作废旧二维码）")
+        one_time_chk.set_active(True)
+        box.append(one_time_chk)
+
+        # PC -> Mobile diagnostic sharing box
+        box.append(Gtk.Label(label="电脑 → 手机：可贴入报错或加载最新报告给手机带走", xalign=0))
+        share_row = Gtk.Box(spacing=8)
+        share_entry = Gtk.Entry(hexpand=True, placeholder_text="输入要共享给手机查看的报错/日志…")
+        load_report_btn = Gtk.Button(label="载入最新工单")
+        share_row.append(share_entry)
+        share_row.append(load_report_btn)
+        box.append(share_row)
+
+        status_label = Gtk.Label(xalign=0, wrap=True, selectable=True, label="手机连同一 Wi-Fi 或开启 USB 网络共享后直接扫码即可发送。")
+        box.append(status_label)
+
+        qr_tmp = Path(tempfile.mkdtemp(prefix="aipe-clip-qr-"))
+        qr_png = qr_tmp / "qr.png"
+
+        def on_received(res: dict):
+            def update_ui():
+                if res["mode"] == "clipboard":
+                    display = Gdk.Display.get_default()
+                    if display:
+                        display.get_clipboard().set(res["text"])
+                    status_label.set_label(f"已写入系统剪贴板（{res['bytes']} 字节），可直接 Ctrl+V 粘贴。")
+                else:
+                    display = Gdk.Display.get_default()
+                    if display:
+                        display.get_clipboard().set(res["path"])
+                    status_label.set_label(f"已保存 0600 密钥文件并复制路径：\n{res['path']}")
+                refresh_qr()
+            GLib.idle_add(update_ui)
+
+        state = ClipBridgeState(one_time=True, on_receive=on_received)
+        srv = start_server(state)
+
+        def refresh_qr(*_args):
+            idx = iface_dd.get_selected()
+            if idx < len(ifaces):
+                url = f"http://{ifaces[idx]['ip']}:{srv.server_port}/?t={state.token}"
+                url_label.set_label(url)
+                if generate_qr_file(url, qr_png):
+                    qr_pic.set_filename(str(qr_png))
+            else:
+                url_label.set_label("请连接 Wi-Fi/有线或打开手机 USB 网络共享后点击「刷新网卡」。")
+
+        def refresh_nets(_btn):
+            nonlocal ifaces
+            ifaces = list_ipv4_interfaces()
+            new_labels = [f"{i['ifname']} — {i['ip']} ({i['kind'].upper()})" for i in ifaces] or ["未检测到可用网卡"]
+            iface_dd.set_model(Gtk.StringList.new(new_labels))
+            refresh_qr()
+
+        def on_rotate(_btn):
+            state.rotate_token()
+            refresh_qr()
+            status_label.set_label("已刷新一次性二维码令牌。")
+
+        def on_toggle(_chk):
+            state.one_time = one_time_chk.get_active()
+
+        def on_share_changed(_entry):
+            with state.lock:
+                state.shared_text = share_entry.get_text()
+
+        def on_load_report(_btn):
+            if REPORTS_DIR.is_dir():
+                mds = sorted(REPORTS_DIR.glob("*.md"), key=lambda p: p.stat().st_mtime, reverse=True)
+                if mds:
+                    txt = mds[0].read_text(errors="replace")[:4000]
+                    with state.lock:
+                        state.shared_text = txt
+                    share_entry.set_text(f"已载入报告：{mds[0].name}（手机端刷新可见完整内容）")
+                    return
+            status_label.set_label("尚未找到导出的工单报告。")
+
+        def on_close(_win):
+            srv.shutdown()
+            shutil.rmtree(qr_tmp, ignore_errors=True)
+            return False
+
+        iface_dd.connect("notify::selected", refresh_qr)
+        refresh_net_btn.connect("clicked", refresh_nets)
+        rotate_btn.connect("clicked", on_rotate)
+        one_time_chk.connect("toggled", on_toggle)
+        share_entry.connect("changed", on_share_changed)
+        load_report_btn.connect("clicked", on_load_report)
+        window.connect("close-request", on_close)
+
+        refresh_qr()
+        window.present()
+
+    app.connect("activate", activate)
+    return app.run([])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cli", action="store_true", help="Run terminal QR mode without GTK GUI")
+    parser.add_argument("--multi", action="store_true", help="Keep token valid for multiple sends in this session")
+    args = parser.parse_args()
+    if args.cli:
+        return run_cli(one_time=not args.multi)
+    return run_desktop()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
