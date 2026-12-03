@@ -7,8 +7,7 @@
       "bundles": [
         "@deepseek-ai/dsh-base",
         "@deepseek-ai/dsh-web-app",
-        "@aipe/dsh-repair",
-        "dsh-ccsub"
+        "@aipe/dsh-repair"
       ]
     }
   }

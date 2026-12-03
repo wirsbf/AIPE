@@ -79,15 +79,25 @@ docker run --rm --privileged "$@" \
             printf "%s\n" "$AIPE_VERSION" > "$root/usr/local/share/aipe/version"
             mkdir -p "$root/opt/aipe"
             cp -a /opt/aipe/deepseek-harness "$root/opt/aipe/"
+            if [ -d /opt/aipe/plugins ]; then
+                cp -a /opt/aipe/plugins "$root/opt/aipe/"
+            fi
             harness=/src/iso-builder/deepseek-harness
             desktop_runtime="$root/opt/aipe/deepseek-harness"
             chmod 4755 "$desktop_runtime/chrome-sandbox"
+            # Override the shipped web profile template with the AIPE profile declaring our local plugins.
             install -m 644 "$harness/aipe-profile.json" "$desktop_runtime/aipe-profile.json"
             install -D -m 644 "$desktop_runtime/resources/icon.png" \
                 "$root/usr/share/icons/hicolor/512x512/apps/deepseek-harness.png"
             install -D -m 755 "$gnome/aipe-harness-desktop" "$root/usr/local/bin/aipe-harness-desktop"
             install -D -m 755 "$gnome/dsh" "$root/usr/local/bin/dsh"
             install -D -m 644 "$gnome/AGENTS.md" "$root/etc/skel/.dsh/AGENTS.md"
+            install -D -m 644 "$harness/aipe-profile.json" "$root/etc/skel/.dsh/profiles/desktop/package.json"
+            printf '[]\n' > "$root/etc/skel/.dsh/profiles/desktop/cordis.patch.yml"
+            printf 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n' > "$root/etc/skel/.dsh/profiles/desktop/pnpm-workspace.yaml"
+            chmod 644 "$root/etc/skel/.dsh/profiles/desktop/package.json" \
+                "$root/etc/skel/.dsh/profiles/desktop/cordis.patch.yml" \
+                "$root/etc/skel/.dsh/profiles/desktop/pnpm-workspace.yaml"
             install -D -m 644 "$gnome/deepseek-harness.desktop" "$root/usr/share/applications/deepseek-harness.desktop"
             install -D -m 755 "$gnome/aipe-workbuddy" "$root/usr/local/bin/aipe-workbuddy"
             install -D -m 644 "$gnome/workbuddy.desktop" "$root/usr/share/applications/workbuddy.desktop"

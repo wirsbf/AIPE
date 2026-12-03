@@ -105,9 +105,12 @@ const fs = require("fs");
 const path = require("path");
 const base = "/opt/aipe/deepseek-harness/resources/app.asar";
 console.log("APP_PACKAGE_JSON:", fs.readFileSync(path.join(base, "package.json"), "utf8").trim());
-for (const sub of ["dsh/node_modules/@aipe/dsh-repair", "dsh/node_modules/@aipe/dsh-repair-tool", "dsh/node_modules/dsh-ccsub"]) {
+for (const sub of ["dsh/node_modules/@aipe/dsh-repair", "dsh/node_modules/@aipe/dsh-repair-tool"]) {
   const full = path.join(base, sub);
   console.log("DIR:", sub, fs.readdirSync(full));
+}
+if (fs.existsSync(path.join(base, "dsh/node_modules/dsh-ccsub"))) {
+  throw new Error("dsh-ccsub must not be hardcoded inside app.asar");
 }
 const patchYml = fs.readFileSync(path.join(base, "dsh/node_modules/@aipe/dsh-repair/cordis.patch.yml"), "utf8");
 for (const k of ["aipe-repair-ui", "tool-skill", "dsh-repair-tool", "preset-repair"]) {
@@ -124,12 +127,15 @@ for (const s of ["tool.call.toolview", "sidebar.right.pane.tab", "shell.overlay"
 const welcomeJs = fs.readFileSync(path.join(base, "lib/welcome/welcome.js"), "utf8");
 if (!welcomeJs.includes("skip-entry")) throw new Error("Missing skip-entry in lib/welcome/welcome.js");
 const aipeProfile = fs.readFileSync("/opt/aipe/deepseek-harness/aipe-profile.json", "utf8");
-if (!aipeProfile.includes("dsh-ccsub")) throw new Error("Missing dsh-ccsub in aipe-profile.json");
+if (aipeProfile.includes("dsh-ccsub")) throw new Error("dsh-ccsub must not be hardcoded in default aipe-profile.json");
 const mainJs = fs.readFileSync(path.join(base, "lib/main.js"), "utf8");
 console.log("MAIN_JS_TAIL:\n" + mainJs.slice(-5000));
 const dshPkg = JSON.parse(fs.readFileSync(path.join(base, "dsh/node_modules/@deepseek-ai/dsh/package.json"), "utf8"));
-for (const dep of ["@aipe/dsh-repair", "dsh-ccsub"]) {
-  if (!dshPkg.dependencies?.[dep]) throw new Error("Missing bundled plugin dependency in @deepseek-ai/dsh/package.json: " + dep);
+if (!dshPkg.dependencies?.["@aipe/dsh-repair"]) {
+  throw new Error("Missing bundled plugin dependency in @deepseek-ai/dsh/package.json: @aipe/dsh-repair");
+}
+if (dshPkg.dependencies?.["dsh-ccsub"]) {
+  throw new Error("dsh-ccsub must not be hardcoded in @deepseek-ai/dsh/package.json dependencies");
 }
 (async () => {
   const { default: SkillService } = await import("file://" + path.join(base, "dsh/node_modules/@deepseek-ai/dsh-skill/lib/index.js"));
@@ -155,9 +161,16 @@ for (const dep of ["@aipe/dsh-repair", "dsh-ccsub"]) {
 test -f /etc/gai.conf
 grep -q 'NODE_OPTIONS=.*ipv4first' /etc/environment.d/50-aipe-path.conf
 grep -Fq 'XDG_DOCUMENTS_DIR="$HOME/Documents"' /etc/skel/.config/user-dirs.dirs
+test -f /opt/aipe/plugins/dsh-ccsub.tgz
+tar tzf /opt/aipe/plugins/dsh-ccsub.tgz | grep -qx 'package/package.json'
+test -f /etc/skel/.dsh/profiles/desktop/package.json
+test -f /etc/skel/.dsh/profiles/desktop/cordis.patch.yml
+test -f /etc/skel/.dsh/profiles/desktop/pnpm-workspace.yaml
 dsh --help 2>&1 | head -n 15 || true
 mkdir -p "$HOME/.dsh/profiles/e2e-check"
 cp /opt/aipe/deepseek-harness/aipe-profile.json "$HOME/.dsh/profiles/e2e-check/package.json"
+printf '[]\n' > "$HOME/.dsh/profiles/e2e-check/cordis.patch.yml"
+printf 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n' > "$HOME/.dsh/profiles/e2e-check/pnpm-workspace.yaml"
 dsh --profile e2e-check --host 127.0.0.1 --port 14569 --no-open >/tmp/dsh_e2e_check.log 2>&1 &
 DSH_CHECK_PID=$!
 for _ in $(seq 1 20); do
@@ -169,10 +182,33 @@ if grep -E "did not activate|ModuleNotFoundError|Cannot find package" /tmp/dsh_e
   kill "$DSH_CHECK_PID" 2>/dev/null || true
   exit 1
 fi
+ccsub_base_code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:14569/plugins/dsh-ccsub/status || echo 000)
+test "$ccsub_base_code" = "404"
+kill "$DSH_CHECK_PID" 2>/dev/null || true
+wait "$DSH_CHECK_PID" 2>/dev/null || true
+
+# Offline installation & activation of external plugin /opt/aipe/plugins/dsh-ccsub.tgz
+dsh plugin --profile e2e-check add /opt/aipe/plugins/dsh-ccsub.tgz
+test -f "$HOME/.dsh/profiles/e2e-check/node_modules/dsh-ccsub/package.json"
+grep -q '"dsh-ccsub"' "$HOME/.dsh/profiles/e2e-check/package.json"
+dsh --profile e2e-check --host 127.0.0.1 --port 14569 --no-open >/tmp/dsh_e2e_check.log 2>&1 &
+DSH_CHECK_PID=$!
+for _ in $(seq 1 20); do
+  if grep -q "dsh web:" /tmp/dsh_e2e_check.log 2>/dev/null; then break; fi
+  sleep 0.5
+done
+cat /tmp/dsh_e2e_check.log
+if grep -E "did not activate|ModuleNotFoundError|Cannot find package|model catalog refresh failed" /tmp/dsh_e2e_check.log; then
+  kill "$DSH_CHECK_PID" 2>/dev/null || true
+  exit 1
+fi
+grep -q 'dsh-ccsub: route "claude-sub" registered' /tmp/dsh_e2e_check.log
 ccsub_code=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:14569/plugins/dsh-ccsub/status || echo 000)
 kill "$DSH_CHECK_PID" 2>/dev/null || true
 wait "$DSH_CHECK_PID" 2>/dev/null || true
 test "$ccsub_code" = "200" -o "$ccsub_code" = "401"
+dsh plugin --profile e2e-check remove dsh-ccsub
+test ! -e "$HOME/.dsh/profiles/e2e-check/node_modules/dsh-ccsub"
 rm -rf "$HOME/.dsh/profiles/e2e-check" /tmp/dsh_e2e_check.log
 python3 - <<'PY'
 import importlib.machinery, importlib.util

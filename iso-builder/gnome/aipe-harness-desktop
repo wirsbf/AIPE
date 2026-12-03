@@ -12,6 +12,27 @@ if [ ! -f "$profile/package.json" ]; then
         cat "$runtime/aipe-profile.json" > "$temp"
         ln -- "$temp" "$profile/package.json" 2>/dev/null || test -f "$profile/package.json"
     )
+else
+    # Migrate persisted profiles from older releases that bundled dsh-ccsub inside app.asar.
+    python3 - "$profile/package.json" <<'PY' || true
+import json, sys
+path = sys.argv[1]
+with open(path, 'r', encoding='utf-8') as f:
+    data = json.load(f)
+deps = data.get('dependencies') or {}
+bundles = (data.get('dsh') or {}).get('profile', {}).get('bundles')
+if isinstance(bundles, list) and 'dsh-ccsub' in bundles and 'dsh-ccsub' not in deps:
+    data['dsh']['profile']['bundles'] = [b for b in bundles if b != 'dsh-ccsub']
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(data, f, indent=2)
+        f.write('\n')
+PY
+fi
+if [ ! -f "$profile/cordis.patch.yml" ]; then
+    printf '[]\n' > "$profile/cordis.patch.yml"
+fi
+if [ ! -f "$profile/pnpm-workspace.yaml" ]; then
+    printf 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n' > "$profile/pnpm-workspace.yaml"
 fi
 . /usr/local/lib/aipe/session-keyring.sh
 if [ ! -f "$HOME/.config/user-dirs.dirs" ] || grep -q '"/root/' "$HOME/.config/user-dirs.dirs" 2>/dev/null; then

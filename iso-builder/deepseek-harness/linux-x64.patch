@@ -173,7 +173,7 @@ index be3c1081..00698dcb 100644
  const PNPM = join(RUNTIME_ROOT, 'primary-runtime', 'dependencies', 'pnpm', 'bin', 'pnpm.mjs')
 
  function manifestVersion(path: string, subject: string): string {
-@@ -175,6 +177,27 @@ async function main(): Promise<void> {
+@@ -175,6 +177,23 @@ async function main(): Promise<void> {
        await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'sign:dsh-native', () => signMacOSRuntime(DSH_OUTPUT_ROOT, resolveDesktopAppId(process.env), resolveMacOSSigningEnvironment(process.env), target.arch, cacheDirectory))
        await packagingStep(process.env.DSH_DESKTOP_PACKAGING_RUN_DIR, 'sign:primary-native', () => signMacOSRuntime(join(RUNTIME_ROOT, 'primary-runtime'), resolveDesktopAppId(process.env), resolveMacOSSigningEnvironment(process.env), target.arch, cacheDirectory, 'primary'))
      }
@@ -181,15 +181,11 @@ index be3c1081..00698dcb 100644
 +    if (target.platform === 'linux' && aipePlugins !== undefined) {
 +      cpSync(aipePlugins, join(DSH_OUTPUT_ROOT, 'node_modules', '@aipe'), { recursive: true })
 +    }
-+    const ccsubPlugin = process.env.AIPE_CCSUB_PLUGIN_DIR
-+    if (target.platform === 'linux' && ccsubPlugin !== undefined && existsSync(ccsubPlugin)) {
-+      cpSync(ccsubPlugin, join(DSH_OUTPUT_ROOT, 'node_modules', 'dsh-ccsub'), { recursive: true })
-+    }
 +    if (target.platform === 'linux') {
 +      const dshPkgPath = join(DSH_OUTPUT_ROOT, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')
 +      const dshPkg = JSON.parse(readFileSync(dshPkgPath, 'utf8')) as { dependencies?: Record<string, string> }
 +      const deps: Record<string, string> = { ...(dshPkg.dependencies ?? {}) }
-+      for (const pkgDir of [join(DSH_OUTPUT_ROOT, 'node_modules', '@aipe', 'dsh-repair'), join(DSH_OUTPUT_ROOT, 'node_modules', 'dsh-ccsub')]) {
++      for (const pkgDir of [join(DSH_OUTPUT_ROOT, 'node_modules', '@aipe', 'dsh-repair')]) {
 +        const pkgJsonPath = join(pkgDir, 'package.json')
 +        if (!existsSync(pkgJsonPath)) continue
 +        const meta = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { name?: string; version?: string }

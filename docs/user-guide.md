@@ -58,6 +58,18 @@ Agent 检查 ISO，核对安装参数并启动任务，然后用任务编号跟�
 
 输出目录须为新的可写路径，并有足够空间。请保留 `system.qcow2`、固件变量和 Windows 的 TPM 状态。安装介质以只读方式连接。安装需要 KVM，在 QEMU 预览里面再启动来宾时还需要嵌套虚拟化，Debian 来宾使用 4 GiB，Windows 来宾使用 8 GiB。
 
+- **外置可选插件**：`/opt/aipe/plugins/` 预置标准 DSH 插件压缩包（如 `dsh-ccsub.tgz`），默认不随基础核心写死启用；持久化 U 盘模式下可通过以下命令按需离线安装、升级或卸载，并自动持久化到第 3 分区：
+
+```bash
+# 安装 / 启用 Claude Subscription (dsh-ccsub) 插件
+dsh plugin --profile desktop add /opt/aipe/plugins/dsh-ccsub.tgz
+
+# 卸载插件
+dsh plugin --profile desktop remove dsh-ccsub
+```
+
+> 启用 `dsh-ccsub` 后若尚未登录 Claude 订阅或代理未就绪，模型选择器会自动跳过 `Claude Subscription` 模型分组，不会阻塞或影响 DeepSeek 等其他模型。
+
 ## 更新 AIPE
 
 GNOME 登录后会在后台检查稳定版。在应用菜单打开「AIPE 更新」，可立即检查，也可设定可写的自动下载目录。私有仓库需要有权访问 `wirsbf/AIPE` 且具备 `Contents: Read` 权限的本地 GitHub 令牌。普通 Live 会话重启后需要重新设置令牌和下载目录。

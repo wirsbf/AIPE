@@ -21,7 +21,6 @@ pnpm --dir native/system/packages/entry pack --pack-destination "$target/packed/
 pnpm --dir apps/desktop run prepare:runtime
 pnpm --dir apps/desktop run prepare:packages
 AIPE_HARNESS_PLUGIN_DIR="$integration/plugins" \
-    AIPE_CCSUB_PLUGIN_DIR="${AIPE_CCSUB_PLUGIN_DIR:-/tmp/aipe-harness/ccsub}" \
     pnpm --dir apps/desktop run prepare:dsh
 pnpm --dir apps/desktop exec electron-builder --config electron-builder.config.mjs \
     --linux --x64 --dir --publish never
